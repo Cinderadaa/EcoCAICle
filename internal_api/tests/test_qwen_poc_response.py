@@ -22,6 +22,7 @@ def valid_model_json():
     }
     payload = {
         **primary,
+        "wireless_earbud_case_type": "unknown",
         "visible_object_detected": True,
         "classification_reason": "visible_pet_bottle",
         "resin_identification_code": "unknown",

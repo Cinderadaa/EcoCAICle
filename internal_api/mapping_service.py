@@ -11,6 +11,7 @@ try:  # Supports both ``python -m internal_api...`` and the Docker working dir.
         LocationMappingConfig,
         configured_object_name_override,
         normalize_material_subtype,
+        normalize_medicine_remaining,
         normalize_object_name_th,
         normalize_visible_condition,
         normalize_waste_category,
@@ -20,6 +21,7 @@ except ImportError:  # pragma: no cover - exercised when running from internal_a
         LocationMappingConfig,
         configured_object_name_override,
         normalize_material_subtype,
+        normalize_medicine_remaining,
         normalize_object_name_th,
         normalize_visible_condition,
         normalize_waste_category,
@@ -124,6 +126,7 @@ class MappingService:
         visible_condition: object = None,
         has_food_scraps: bool = False,
         has_liquid: bool = False,
+        medicine_remaining: object = "unknown",
     ) -> MappingDecision:
         if location_id != self.config.location_id:
             raise LocationMismatchError(
@@ -134,6 +137,7 @@ class MappingService:
         normalized_category = normalize_waste_category(waste_category)
         normalized_subtype = normalize_material_subtype(material_subtype)
         normalized_condition = normalize_visible_condition(visible_condition)
+        normalized_medicine_remaining = normalize_medicine_remaining(medicine_remaining)
         if has_food_scraps is True or has_liquid is True:
             normalized_condition = "food_or_liquid_contaminated"
         normalized_confidence = _coerce_confidence(confidence)
@@ -247,9 +251,19 @@ class MappingService:
             categories = rule.get("waste_categories")
             if categories and normalized_category not in categories:
                 continue
+            medicine_states = rule.get("medicine_remaining_values")
+            if medicine_states and normalized_medicine_remaining not in medicine_states:
+                continue
             subtypes = rule.get("material_subtypes")
             if subtypes and normalized_subtype not in subtypes:
                 continue
+
+            if rule_id in {"medicine_blister_hazardous", "medicine_blister_empty"}:
+                return self._confirmed(
+                    rule["bin_id"],
+                    mapping_reason=rule["mapping_reason"],
+                    mapping_rule_name=rule_id,
+                )
 
             if rule_id == "clean_recyclable_material":
                 if normalized_condition not in rule.get("visible_conditions", ()):

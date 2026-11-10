@@ -90,8 +90,8 @@ class ICT001PlasticPolicyTest(unittest.TestCase):
                 self.assertTrue(decision.mapping_fallback)
 
     def test_policy_versions_are_bumped(self):
-        self.assertEqual(self.config.mapping_version, "ICT-10-bin-v5")
-        self.assertEqual(self.config.mapping_rulebook["version"], "ICT-physical-bin-rules-v3")
+        self.assertEqual(self.config.mapping_version, "ICT-10-bin-v6")
+        self.assertEqual(self.config.mapping_rulebook["version"], "ICT-physical-bin-rules-v4")
         self.assertEqual(self.config.confidence_threshold, 0.7)
 
 

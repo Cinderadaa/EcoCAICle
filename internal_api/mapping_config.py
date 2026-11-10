@@ -41,6 +41,7 @@ SUPPORTED_MATERIAL_SUBTYPES = frozenset({
     "plastic_straw",
     "plastic_spoon",
     "multilayer_packaging",
+    "medicine_blister_pack",
     "snack_sachet",
     "coffee_sachet",
     "refill_pouch",
@@ -116,6 +117,11 @@ def normalize_material_subtype(value: object) -> str:
     if normalized == "ewaste":
         normalized = "e_waste"
     return normalized if normalized in SUPPORTED_MATERIAL_SUBTYPES else "unknown"
+
+
+def normalize_medicine_remaining(value: object) -> str:
+    normalized = " ".join(str(value or "unknown").strip().lower().split())
+    return normalized if normalized in {"present", "empty", "unknown"} else "unknown"
 
 
 def normalize_visible_condition(value: object) -> str:
@@ -320,7 +326,7 @@ def _validate_mapping_rulebook(
     if not isinstance(raw_rules, list) or not raw_rules:
         raise MappingConfigError("mapping_rulebook.ordered_rules must be a non-empty array")
 
-    expected_ids = ["infectious", "hazardous", "e_waste", "clean_recyclable_material", "rdf_fuel", "fallback"]
+    expected_ids = ["medicine_blister_hazardous", "medicine_blister_empty", "infectious", "hazardous", "e_waste", "clean_recyclable_material", "rdf_fuel", "fallback"]
     rules: list[dict[str, Any]] = []
     for index, raw_rule in enumerate(raw_rules):
         prefix = f"mapping_rulebook.ordered_rules[{index}]"
@@ -347,6 +353,21 @@ def _validate_mapping_rulebook(
             if "unknown" in normalized_categories or len(set(normalized_categories)) != len(normalized_categories):
                 raise MappingConfigError(f"{prefix}.waste_categories contains an invalid or duplicate category")
             rule["waste_categories"] = normalized_categories
+
+        if "medicine_remaining_values" in rule:
+            states = rule["medicine_remaining_values"]
+            if rule_id not in {"medicine_blister_hazardous", "medicine_blister_empty"}:
+                raise MappingConfigError(f"{prefix}.medicine_remaining_values is only supported by medicine blister rules")
+            if not isinstance(states, list) or not states or any(state not in {"present", "empty", "unknown"} for state in states):
+                raise MappingConfigError(f"{prefix}.medicine_remaining_values contains an invalid state")
+            expected_states = {"present", "unknown"} if rule_id == "medicine_blister_hazardous" else {"empty"}
+            if set(states) != expected_states:
+                raise MappingConfigError(f"{prefix}.medicine_remaining_values does not match its medicine policy")
+            expected_bin_number = 9 if rule_id == "medicine_blister_hazardous" else 1
+            if bins[rule["bin_id"]].bin_number != expected_bin_number:
+                raise MappingConfigError(f"{prefix}.bin_id violates the medicine blister safety policy")
+            if rule.get("material_subtypes") != ["medicine_blister_pack"]:
+                raise MappingConfigError(f"{prefix} must target medicine_blister_pack only")
 
         if "visible_conditions" in rule:
             conditions = rule["visible_conditions"]
@@ -472,7 +493,7 @@ def _validate_mapping_rulebook(
 
     if len(rules) != len(expected_ids) or rules[-1].get("id") != "fallback":
         raise MappingConfigError("mapping_rulebook must define all required priority rules and a final fallback")
-    rdf_rule = rules[4]
+    rdf_rule = next(rule for rule in rules if rule.get("id") == "rdf_fuel")
     forbidden_rdf_subtypes = {"pet_bottle", "stretch_plastic", "paper", "cardboard", "glass", "metal", "e_waste", "hazardous", "infectious"}
     if location_id != "ICT-001":
         forbidden_rdf_subtypes.add("rigid_plastic")

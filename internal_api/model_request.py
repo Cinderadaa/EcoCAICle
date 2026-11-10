@@ -11,6 +11,11 @@ CLASSIFICATION_JSON_SCHEMA: dict[str, Any] = {
         "object_name_th": {"type": "string"},
         "waste_category": {"type": "string"},
         "material_subtype": {"type": "string"},
+        "medicine_remaining": {"type": "string", "enum": ["present", "empty", "unknown"]},
+        "wireless_earbud_case_type": {
+            "type": "string",
+            "enum": ["wireless_earbud_charging_case", "non_electronic_storage_case", "unknown"],
+        },
         "visible_object_detected": {"type": "boolean"},
         "classification_reason": {"type": "string"},
         "resin_identification_code": {"type": "string"},
@@ -22,7 +27,7 @@ CLASSIFICATION_JSON_SCHEMA: dict[str, Any] = {
     },
     "required": [
         "object_name_th", "waste_category", "material_subtype",
-        "visible_object_detected", "classification_reason",
+        "wireless_earbud_case_type", "visible_object_detected", "classification_reason",
         "resin_identification_code", "visible_condition", "confidence",
         "top_candidates", "has_food_scraps", "has_liquid",
     ],

@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "location_id": "ICT-001",
   "location_name": "ICT Kiosk",
-  "mapping_version": "ICT-10-bin-v5",
+  "mapping_version": "ICT-10-bin-v6",
   "enabled": true,
   "object_name_overrides": [
     {
@@ -61,7 +61,7 @@
     }
   ],
   "classification_policy": {
-    "confidence_threshold": 0.69,
+    "confidence_threshold": 0.7,
     "unknown_fallback": {
       "enabled": true,
       "applies_to": [
@@ -157,7 +157,7 @@
     "infectious": "ICT-001-B10"
   },
   "mapping_rulebook": {
-    "version": "ICT-physical-bin-rules-v3",
+    "version": "ICT-physical-bin-rules-v4",
     "confidence_overrides": [
       {
         "id": "pet_bottle_local_confidence_threshold",
@@ -172,6 +172,20 @@
       }
     ],
     "ordered_rules": [
+      {
+        "id": "medicine_blister_hazardous",
+        "material_subtypes": ["medicine_blister_pack"],
+        "medicine_remaining_values": ["present", "unknown"],
+        "bin_id": "ICT-001-B09",
+        "mapping_reason": "medicine_blister_hazardous_precaution"
+      },
+      {
+        "id": "medicine_blister_empty",
+        "material_subtypes": ["medicine_blister_pack"],
+        "medicine_remaining_values": ["empty"],
+        "bin_id": "ICT-001-B01",
+        "mapping_reason": "empty_medicine_blister_general_waste"
+      },
       {
         "id": "infectious",
         "waste_categories": ["infectious"],

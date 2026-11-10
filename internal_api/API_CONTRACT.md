@@ -105,7 +105,7 @@ The response additionally contains a canonical `mappedBin` object. Legacy
     "number": 4,
     "nameTh": "กระดาษ",
     "wasteType": "paper",
-    "mappingVersion": "ICT-10-bin-v5",
+    "mappingVersion": "ICT-10-bin-v6",
     "fallback": false
   },
   "mappingDecision": {
@@ -129,7 +129,7 @@ The response additionally contains a canonical `mappedBin` object. Legacy
   "bin_id": "ICT-001-B04",
   "bin_number": 4,
   "bin_name": "กระดาษ",
-  "mapping_version": "ICT-10-bin-v5",
+  "mapping_version": "ICT-10-bin-v6",
   "classification_status": "confirmed",
   "mapping_fallback": false,
   "mapping_reason": "clean_dry_recyclable_material",
@@ -207,6 +207,25 @@ map to bin 3. Clean, dry rigid plastic maps to bin 8. Contaminated or
 unknown-condition plastic bypasses preparation routing and uses bin 1; it is
 never sent directly to RDF. `visible_condition: "unknown"` is not clean and
 dry.
+
+### Medicine blister packs (ICT-001)
+
+The classifier may use the narrow subtype `medicine_blister_pack` only when a
+medicine blister pack is visually identified, and returns the separate
+`medicine_remaining` signal (`present`, `empty`, or `unknown`). That signal
+never selects a bin in the model. Ordered, location-configured backend rules
+route `present` and `unknown` medicine states to Bin 9 with reason
+`medicine_blister_hazardous_precaution`; a clearly `empty` pack goes to Bin 1
+with reason `empty_medicine_blister_general_waste`. These rules precede the
+recyclable/RDF rules. A general or multilayer package does not become a
+medicine blister based on its name; e.g. a `general/multilayer_packaging`
+classification remains on the Bin 1 fallback. Medicine blister packs must not
+route to bins 3, 6, 8, or 10.
+
+This conservative separation follows Greener Bangkok guidance to collect and
+dispose of expired medicines as hazardous waste. See [Greener Bangkok](https://greener.bangkok.go.th/)
+for local waste-separation guidance. The rulebook and mapping version are
+`ICT-physical-bin-rules-v4` and `ICT-10-bin-v6`.
 
 The infectious low-confidence rule is location-configured and exact-name based.
 For ICT-001, configured aliases such as `หน้ากากอนามัย`, `ชุดตรวจ ATK`,
@@ -342,7 +361,7 @@ Confirmed preparation example for a glass container:
       "bin_id": "ICT-001-B05",
       "bin_number": 5,
       "bin_name": "ขวดแก้ว",
-      "mapping_version": "ICT-10-bin-v5"
+      "mapping_version": "ICT-10-bin-v6"
     },
     "steps": [
       {
@@ -396,7 +415,7 @@ location-specific bin.
   "bin_id": "ICT-001-B01",
   "bin_number": 1,
   "bin_name": "ขยะทั่วไป (ขยะฝังกลบ)",
-  "mapping_version": "ICT-10-bin-v5",
+  "mapping_version": "ICT-10-bin-v6",
   "classification_status": "unknown",
   "mapping_fallback": true,
   "status": "unknown"
@@ -439,7 +458,7 @@ Model/API failures return HTTP 502 with a structured response:
   "bin_id": null,
   "bin_number": null,
   "bin_name": null,
-  "mapping_version": "ICT-10-bin-v5",
+  "mapping_version": "ICT-10-bin-v6",
   "classification_status": "api_error",
   "mapping_fallback": false,
   "status": "api_error",

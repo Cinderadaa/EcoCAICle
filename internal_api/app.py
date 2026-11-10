@@ -30,6 +30,7 @@ try:  # Supports both Docker's working directory and package-style imports.
         configured_object_name_override,
         load_location_config,
         normalize_material_subtype,
+        normalize_medicine_remaining,
         normalize_object_name_th,
         normalize_visible_condition,
         normalize_waste_category,
@@ -60,6 +61,7 @@ except ImportError:  # pragma: no cover - exercised when running app.py directly
         configured_object_name_override,
         load_location_config,
         normalize_material_subtype,
+        normalize_medicine_remaining,
         normalize_object_name_th,
         normalize_visible_condition,
         normalize_waste_category,
@@ -171,11 +173,13 @@ PROMPT = """Classify the main foreground item from visible evidence only; ignore
 
 Set visible_object_detected to false only for a genuinely absent-object frame (empty, hand-only, or unusably occluded): classification_reason="no_object_visible", Thai object_name_th="ไม่พบวัตถุสำหรับคัดแยกในภาพ", category/subtype="unknown", confidence 0.0–0.2, unknown resin/condition, and 3 consistent unknown candidates. If an object is visible but unsupported or uncertain, set visible_object_detected=true and classification_reason "visible_object_unclassified"; name it briefly in Thai and use unknown category/subtype when evidence is insufficient.
 
-Use waste_category from general, pet_bottle, plastic, paper, glass, metal, ewaste, fuel, hazardous, infectious, unknown. Use material_subtype from pet_bottle, stretch_plastic, rigid_plastic, plastic_straw, plastic_spoon, multilayer_packaging, snack_sachet, coffee_sachet, refill_pouch, non_recyclable_foam, plastic_coated_paper, non_recyclable_dry_plastic, paper, cardboard, glass, metal, e_waste, hazardous, infectious, general, unknown. Set visible_condition to clean_dry only when visibly clean and dry, food_or_liquid_contaminated only for visible residue/liquid, otherwise unknown. Set has_food_scraps/has_liquid true only when visible. Resin code is "1"–"7" only when legible; otherwise "unknown".
+Use waste_category from general, pet_bottle, plastic, paper, glass, metal, ewaste, fuel, hazardous, infectious, unknown. Use material_subtype from pet_bottle, stretch_plastic, rigid_plastic, plastic_straw, plastic_spoon, multilayer_packaging, medicine_blister_pack, snack_sachet, coffee_sachet, refill_pouch, non_recyclable_foam, plastic_coated_paper, non_recyclable_dry_plastic, paper, cardboard, glass, metal, e_waste, hazardous, infectious, general, unknown. Medicine blister packs: prioritize visible evidence that the item is a medicine package over the plastic/foil material. Evidence can include readable medicine brand/product text (for example Tylenol), dosage text (for example 500 mg), medicine names (for example paracetamol), and the foil blister structure with tablets visibly present. When those clues identify a medicine blister pack, classify it as waste_category="hazardous", material_subtype="medicine_blister_pack", and medicine_remaining="present" when tablets remain; use "empty" only when clearly no medicine remains, otherwise "unknown". A medicine blister pack with visible tablets must not be called generic plastic or multilayer_packaging even though its packaging is mixed plastic and foil. Printed product text alone on generic packaging is not enough: require visual evidence of the medicine blister pack. Generic multilayer packaging without medicine evidence remains plastic/multilayer_packaging. These are classification labels only: never choose a bin or disposal route. For all other items set medicine_remaining="unknown". Set visible_condition to clean_dry only when visibly clean and dry, food_or_liquid_contaminated only for visible residue/liquid, otherwise unknown. Set has_food_scraps/has_liquid true only when visible. Resin code is "1"–"7" only when legible; otherwise "unknown".
 
-PET beverage bottle rule: when the image shows a standard disposable beverage bottle and its visible packaging/body supports a plastic beverage bottle (for example a molded bottle with a beverage product label), set waste_category="pet_bottle" and material_subtype="pet_bottle". Do not label that same beverage bottle as plastic/rigid_plastic. A readable resin mark is helpful but not required when the image otherwise supports a disposable plastic beverage bottle. Reserve plastic/rigid_plastic for rigid plastic containers that are not beverage bottles (such as tubs or other packaging); do not convert every rigid_plastic item to PET. Do not call a glass bottle, metal bottle, tumbler, or reusable/insulated container PET based on shape. If the image does not distinguish plastic beverage packaging from glass, metal, or a reusable container, use the evidence-supported material or unknown; do not infer PET from the object name alone. Never infer PETE/resin code from shape, color, opacity, or transparency. Keep stretch_plastic for visibly flexible bags/film only. For a clearly identifiable smartphone, name it exactly "โทรศัพท์มือถือ", set waste_category to "ewaste", and set material_subtype to "e_waste". A front-facing smartphone with its screen visible is phone-specific evidence. A rear-facing smartphone in a black case remains a smartphone when its camera module or overall phone form is identifiable. A generic black rectangle or plastic container with no phone-specific feature is not enough; keep category/subtype "unknown". Do not infer ewaste from rectangular shape, black color.
+PET beverage bottle rule: when the image shows a standard disposable beverage bottle and its visible packaging/body supports a plastic beverage bottle (for example a molded bottle with a beverage product label), set waste_category="pet_bottle" and material_subtype="pet_bottle". Do not label that same beverage bottle as plastic/rigid_plastic. A readable resin mark is helpful but not required when the image otherwise supports a disposable plastic beverage bottle. Reserve plastic/rigid_plastic for rigid plastic containers that are not beverage bottles (such as tubs or other packaging); do not convert every rigid_plastic item to PET. Do not call a glass bottle, metal bottle, tumbler, or reusable/insulated container PET based on shape. If the image does not distinguish plastic beverage packaging from glass, metal, or a reusable container, use the evidence-supported material or unknown; do not infer PET from the object name alone. Never infer PETE/resin code from shape, color, opacity, or transparency. Keep stretch_plastic for visibly flexible bags/film only. Wireless earbud cases: distinguish a wireless_earbud_charging_case from a non_electronic_storage_case using visible evidence, not the object name alone. Charging evidence includes a charging port, electrical charging contacts, LED indicator, battery/electronic housing, or earbuds visibly docked in a charging case. When this evidence identifies a charging case, set wireless_earbud_case_type="wireless_earbud_charging_case", waste_category="ewaste", and material_subtype="e_waste". Do not classify an electronically equipped charging case as plastic/rigid_plastic just because its shell is plastic. A clearly non-electronic plastic storage case with no battery, electronics, charging port, or charging function may be labeled wireless_earbud_case_type="non_electronic_storage_case", waste_category="plastic", material_subtype="rigid_plastic". If the case function/electronics are ambiguous, set wireless_earbud_case_type="unknown" and category/subtype="unknown"; do not assume ewaste. Names such as "หูฟัง" or "กล่องเก็บหูฟังไร้สาย" alone do not establish charging electronics. This field is classification metadata only; do not choose a bin or disposal route.
 
-Return compact JSON only: one complete JSON object on one line, with no prose, markdown, explanations, analysis, or reasoning in content. Required top-level keys: object_name_th, waste_category, material_subtype, visible_object_detected (boolean), classification_reason, resin_identification_code, visible_condition, confidence (number 0–1), top_candidates, has_food_scraps (boolean), has_liquid (boolean). top_candidates must contain exactly 3 complete valid objects, each with non-empty string object_name_th, valid waste_category, valid material_subtype, and numeric confidence 0–1. Candidate 1 must match the primary classification; rank all 3 in non-increasing confidence order. Do not omit, truncate, or add text around the JSON."""
+For a clearly identifiable smartphone, name it exactly "โทรศัพท์มือถือ", set waste_category to "ewaste", and set material_subtype to "e_waste". A front-facing smartphone with its screen visible is phone-specific evidence. A rear-facing smartphone in a black case remains a smartphone when its camera module or overall phone form is identifiable. A generic black rectangle or plastic container with no phone-specific feature is not enough; keep category/subtype "unknown". Do not infer ewaste from rectangular shape, black color.
+
+Return compact JSON only: one complete JSON object on one line, with no prose, markdown, explanations, analysis, or reasoning in content. Required top-level keys: object_name_th, waste_category, material_subtype, medicine_remaining (present, empty, or unknown), wireless_earbud_case_type (wireless_earbud_charging_case, non_electronic_storage_case, or unknown), visible_object_detected (boolean), classification_reason, resin_identification_code, visible_condition, confidence (number 0–1), top_candidates, has_food_scraps (boolean), has_liquid (boolean). top_candidates must contain exactly 3 complete valid objects, each with non-empty string object_name_th, valid waste_category, valid material_subtype, and numeric confidence 0–1. Candidate 1 must match the primary classification; rank all 3 in non-increasing confidence order. Do not omit, truncate, or add text around the JSON."""
 
 
 class ModelResponseError(ValueError):
@@ -855,7 +859,7 @@ def _validate_model_content(content: str) -> dict[str, object]:
         raise ModelResponseError("Model content must be a JSON object")
     required = {
         "object_name_th", "waste_category", "material_subtype",
-        "visible_object_detected", "classification_reason",
+        "wireless_earbud_case_type", "visible_object_detected", "classification_reason",
         "resin_identification_code", "visible_condition", "confidence",
         "top_candidates", "has_food_scraps", "has_liquid",
     }
@@ -882,6 +886,14 @@ def _validate_model_content(content: str) -> dict[str, object]:
         raise ModelResponseError("Model object_name_th is empty")
     if not isinstance(payload["waste_category"], str) or not isinstance(payload["material_subtype"], str):
         raise ModelResponseError("Model classification fields are invalid")
+    earbud_case_type = payload["wireless_earbud_case_type"]
+    if earbud_case_type not in {"wireless_earbud_charging_case", "non_electronic_storage_case", "unknown"}:
+        raise ModelResponseError("Model wireless_earbud_case_type is invalid")
+    medicine_state = payload.get("medicine_remaining", "unknown")
+    if medicine_state not in {"present", "empty", "unknown"}:
+        raise ModelResponseError("Model medicine_remaining must be present, empty, or unknown")
+    if payload["material_subtype"] == "medicine_blister_pack" and "medicine_remaining" not in payload:
+        raise ModelResponseError("medicine_blister_pack requires medicine_remaining")
     if not all(isinstance(payload[field], str) for field in ("resin_identification_code", "visible_condition")):
         raise ModelResponseError("Model material evidence fields are invalid")
     if not isinstance(payload["classification_reason"], str) or not isinstance(payload["visible_object_detected"], bool):
@@ -1750,6 +1762,15 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         raw_category,
         top_candidates,
     ) = parsed_model_response
+    try:
+        raw_classification = json.loads(raw_prediction)
+        medicine_remaining = normalize_medicine_remaining(raw_classification.get("medicine_remaining"))
+        wireless_earbud_case_type = raw_classification.get("wireless_earbud_case_type", "unknown")
+        if wireless_earbud_case_type not in {"wireless_earbud_charging_case", "non_electronic_storage_case", "unknown"}:
+            wireless_earbud_case_type = "unknown"
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        medicine_remaining = "unknown"
+        wireless_earbud_case_type = "unknown"
     review_flags = _glass_pet_review_flags(
         top_candidates,
         waste_type=waste_type,
@@ -1766,6 +1787,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             visible_condition=visible_condition,
             has_food_scraps=has_food_scraps,
             has_liquid=has_liquid,
+            medicine_remaining=medicine_remaining,
         )
         preparation_decision = MAPPING_SERVICE.resolve_preparation(
             location_id=MAPPING_LOCATION_ID,
@@ -1876,6 +1898,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "waste_category": waste_type,
         "object_name_th": item_name_th,
         "material_subtype": material_subtype,
+        "medicine_remaining": medicine_remaining,
+        "wireless_earbud_case_type": wireless_earbud_case_type,
         "visible_object_detected": True,
         "classification_reason": classification_reason,
         "object_name_override_applied": mapping_decision.object_name_override_applied,
@@ -1913,6 +1937,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "object_name_th": item_name_th,
         "waste_category": waste_type,
         "material_subtype": material_subtype,
+        "medicine_remaining": medicine_remaining,
+        "wireless_earbud_case_type": wireless_earbud_case_type,
         "resin_identification_code": resin_identification_code,
         "visible_condition": visible_condition,
         "confidence": confidence,
