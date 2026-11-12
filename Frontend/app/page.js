@@ -22,12 +22,7 @@ import {
   hasLiveVideoTrack,
   waitForStableCameraFrame,
 } from '@/lib/cameraLifecycle';
-import { mockWasteResults } from '@/data/mockData';
 import WasteResult from '@/components/WasteResult';
-
-// Use the live classification service by default. Mock results are available
-// only when explicitly enabled for a local demo.
-const USE_MOCK_CLASSIFICATION = process.env.NEXT_PUBLIC_USE_MOCK_CLASSIFICATION === 'true';
 const SCAN_RESET_SECONDS = 15;
 const CAPTURE_RETRY_DELAY_MS = 250;
 const CAMERA_FRAME_STABLE_MS = 800;
@@ -194,7 +189,6 @@ export default function Page() {
   const cameraInitStartedAtRef = useRef(null);
   const globalStreamRef = useRef(null);
   const emptyFrameCountRef = useRef(0);
-  const mockResultIndexRef = useRef(0);
   const presenceSinceRef = useRef(null);
   const scanBackgroundFrameRef = useRef(null);
 
@@ -644,7 +638,6 @@ export default function Page() {
             });
             traceScanEvent('camera ready', scanOperationIdRef.current + 1, {
               trackCount: stream.getVideoTracks().length,
-              mockClassification: USE_MOCK_CLASSIFICATION,
             });
             logCamera('camera stream reused or reinitialized', { mode: 'reinitialized' });
           } else {
@@ -897,7 +890,6 @@ export default function Page() {
     traceScanEvent('capture started', activeScan.id, {
       ...attemptSnapshot,
       phase: scanPhaseRef.current,
-      mockClassification: USE_MOCK_CLASSIFICATION,
     });
     transitionScanPhase(SCAN_PHASES.CAPTURING);
 
@@ -959,30 +951,6 @@ export default function Page() {
       transitionScanPhase(SCAN_PHASES.RESULT);
       setTTState(TT_STATES.RESULT);
       setTTStateLocal(TT_STATES.RESULT);
-    };
-
-    const getNextMockPrediction = () => {
-      const next = mockWasteResults[mockResultIndexRef.current % mockWasteResults.length];
-      mockResultIndexRef.current += 1;
-      if (next?.status) return next;
-      const wasteType = next.waste_category || next.wasteType || WASTE_TYPE.UNKNOWN;
-      const objectNameTh = next.object_name_th || next.objectNameTh || next.itemNameTh || '';
-      const hasFoodScraps = next.has_food_scraps === true || next.hasFoodScraps === true;
-
-      return {
-        ...next,
-        valid_prediction: true,
-        prediction: {
-          waste_category: wasteType,
-          object_name_th: objectNameTh,
-          has_food_scraps: hasFoodScraps,
-          wasteType,
-          itemNameTh: objectNameTh,
-          hasFoodScraps,
-          confidence: next.confidence,
-        },
-        model: { name: 'mock-classifier', version: 'local-demo' },
-      };
     };
 
     try {
@@ -1094,19 +1062,6 @@ export default function Page() {
       setStatus('กำลังวิเคราะห์ อาจใช้เวลาสักครู่');
       setSubStatus('');
 
-      if (USE_MOCK_CLASSIFICATION) {
-        updateScanDebugReason('capture blocked: mock classification enabled; no network request');
-        traceScanEvent('prediction request skipped', activeScan.id, { reason: 'mock_classification_enabled' });
-        await new Promise(r => setTimeout(r, 500));
-        if (!isActiveScan(activeScan)) {
-          updateScanDebugReason('capture blocked: mock scan cancelled before result');
-          traceScanEvent('capture early return', activeScan.id, { reason: 'inactive_scan_before_mock_result' });
-          return;
-        }
-        applyDetectionResult(getNextMockPrediction());
-        return;
-      }
-
       updateScanDebugReason('encoding captured image');
       const blobStartedAt = performance.now();
       traceScanEvent('canvas toBlob started', activeScan.id, {
@@ -1152,7 +1107,6 @@ export default function Page() {
         url: '/api/classify',
         method: 'POST',
         timeoutMs: PREDICT_TIMEOUT_MS,
-        mockClassification: USE_MOCK_CLASSIFICATION,
       });
       try {
         ({ response: res, payload: parsed } = await requestPrediction({
