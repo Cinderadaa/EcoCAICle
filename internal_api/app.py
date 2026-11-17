@@ -127,6 +127,9 @@ API_KEY = os.environ.get("QWEN_API_KEY")
 CA_BUNDLE = os.environ.get("QWEN_CA_BUNDLE")
 SSL_CONTEXT = ssl.create_default_context(cafile=CA_BUNDLE) if CA_BUNDLE else ssl.create_default_context()
 LOGGER = logging.getLogger(__name__)
+# uvicorn configures only its own loggers, so app and YOLO INFO lines were dropped.
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 FALLBACK_METRICS = {"low_confidence": 0, "response_invalid": 0}
 
 
