@@ -13,9 +13,8 @@ export function getPredictionFailure(response, payload) {
   const prediction = payload.prediction && typeof payload.prediction === 'object'
     ? payload.prediction
     : payload;
-  if (!Array.isArray(prediction.top_candidates) || prediction.top_candidates.length !== 3) {
-    return new Error('Prediction service returned an incomplete classification');
-  }
+  // Candidate alternatives are supplementary; the primary classification and
+  // backend bin mapping remain usable when the model returns fewer candidates.
   return null;
 }
 

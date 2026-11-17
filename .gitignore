@@ -104,5 +104,9 @@ internal_api/.venv/
 .env.local
 Frontend/.env.local
 
+# Reviewer-confirmed PET regression image fixture
+!internal_api/tests/fixtures/
+!internal_api/tests/fixtures/09f5ffc8-9339-4d50-99d7-d7909ce1a0a2.jpg
+
 # Local derived error-analysis artifacts
 /derived/error_analysis_2026-11-06/

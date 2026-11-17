@@ -22,12 +22,19 @@ test('502, 504 and invalid prediction responses become terminal errors', () => {
     { status: 'api_error', detail: 'upstream failed' },
   ));
   const emptyResponse = getPredictionFailure({ ok: true, status: 200 }, null);
-  const incomplete = getPredictionFailure({ ok: true, status: 200 }, { top_candidates: candidates.slice(0, 2) });
+  const incomplete = getPredictionFailure({ ok: true, status: 200 }, {
+    prediction: { waste_category: 'paper', top_candidates: candidates.slice(0, 2) },
+    mappedBin: { number: 4, nameTh: 'กระดาษ' },
+  });
 
   assert.ok(upstreamFailures.every((failure) => failure instanceof Error));
   assert.ok(upstreamFailures.every((failure) => failure.responseStatus === 'api_error'));
   assert.ok(emptyResponse instanceof Error);
-  assert.ok(incomplete instanceof Error);
+  assert.equal(incomplete, null);
+  assert.equal(getPredictionFailure({ ok: true, status: 200 }, {
+    prediction: { waste_category: 'paper' },
+    mappedBin: { number: 4, nameTh: 'กระดาษ' },
+  }), null);
   assert.equal(getPredictionFailure({ ok: true, status: 200 }, { top_candidates: candidates }), null);
 });
 

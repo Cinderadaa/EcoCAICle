@@ -12,6 +12,29 @@ function errorResponse(error, message, status) {
   );
 }
 
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+function isLocalBrowserRequest(request) {
+  try {
+    const url = new URL(request.url);
+    if (!isLoopbackHost(url.hostname)) return false;
+    const host = request.headers.get('host');
+    if (host && !isLoopbackHost(new URL(`http://${host}`).hostname)) return false;
+    const origin = request.headers.get('origin');
+    if (origin) {
+      const originUrl = new URL(origin);
+      if (!['http:', 'https:'].includes(originUrl.protocol) || !isLoopbackHost(originUrl.hostname)) return false;
+      if (originUrl.host !== (host || url.host)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function safePathSegments(rawPath) {
   if (!Array.isArray(rawPath) || rawPath.length === 0 || rawPath.length > 12) return null;
   if (rawPath.some((segment) => typeof segment !== 'string' || !/^[A-Za-z0-9._-]+$/.test(segment))) {
@@ -38,6 +61,9 @@ export async function POST(request, context) {
 }
 
 async function proxyReviewRequest(request, context, method) {
+  if (!isLocalBrowserRequest(request)) {
+    return errorResponse('reviewer_local_only', 'Reviewer access is restricted to localhost.', 403);
+  }
   if (!REVIEWER_TOKEN) {
     return errorResponse('reviewer_not_configured', 'Reviewer access is not configured.', 503);
   }
