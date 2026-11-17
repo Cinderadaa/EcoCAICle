@@ -1432,9 +1432,18 @@ async def scan_history(
 
 @app.get("/scan-history/images/{request_id}")
 async def scan_history_image(request: Request, request_id: str) -> Response:
+    return _scan_image_response(request, request_id, "original")
+
+
+@app.get("/scan-history/images/{request_id}/crop")
+async def scan_history_crop_image(request: Request, request_id: str) -> Response:
+    return _scan_image_response(request, request_id, "crop")
+
+
+def _scan_image_response(request: Request, request_id: str, kind: str) -> Response:
     _require_local_scan_history(request)
     try:
-        image_path = _scan_history_service_or_error().image_path(request_id)
+        image_path = _scan_history_service_or_error().image_path(request_id, kind=kind)
         content = image_path.read_bytes()
     except ScanNotFoundError as exc:
         raise HTTPException(status_code=404, detail={"error": "scan_image_not_found"}) from exc
@@ -1654,6 +1663,12 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         prepare_qwen_image, image_bytes, image_metadata.mime_type, YOLO_DETECTOR_SETTINGS,
         request_id=request_id,
     )
+    if qwen_image.cropped and stored_image is not None:
+        # Keep the crop that Qwen actually saw, beside the original. Failure never blocks the scan.
+        try:
+            await asyncio.to_thread(PHASE4_STORAGE.save_crop, stored_image, request_id, qwen_image.image_bytes)
+        except Exception as exc:
+            LOGGER.warning("Crop save failed request_id=%s error_type=%s", request_id, type(exc).__name__)
 
     inference_started_at = time.perf_counter()
     finish_reason: Optional[str] = None

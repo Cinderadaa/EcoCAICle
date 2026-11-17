@@ -35,6 +35,35 @@ function imageUrl(requestId) {
   return `/api/scan-history/${encodeURIComponent(requestId)}/image`;
 }
 
+function cropImageUrl(requestId) {
+  return `/api/scan-history/${encodeURIComponent(requestId)}/crop`;
+}
+
+// Detail-only toggle between the original capture and the crop Qwen saw (when one was saved).
+function DetailImage({ scan }) {
+  const [view, setView] = useState('original');
+  const showCrop = view === 'crop' && scan.crop_available;
+  return (
+    <>
+      {scan.crop_available && (
+        <div role="group" aria-label="เลือกมุมมองภาพ">
+          <button type="button" aria-pressed={!showCrop} onClick={() => setView('original')}>ภาพต้นฉบับ</button>
+          <button type="button" aria-pressed={showCrop} onClick={() => setView('crop')}>ภาพที่ครอปให้ Qwen</button>
+        </div>
+      )}
+      <ScanImage
+        key={`${scan.request_id}-${showCrop ? 'crop' : 'original'}`}
+        requestId={scan.request_id}
+        kind="detail"
+        className={styles.largeImage}
+        alt={`${showCrop ? 'Cropped' : 'Captured'} ${scan.object_name_th || 'scan'}`}
+        loading="eager"
+        src={showCrop ? cropImageUrl(scan.request_id) : scan.poc ? pocImageUrl(scan.request_id) : undefined}
+      />
+    </>
+  );
+}
+
 function classificationMessage(scan) {
   if (scan.classification_reason === 'no_object_visible') return 'ไม่พบวัตถุสำหรับคัดแยกในภาพ';
   if (scan.classification_reason === 'visible_object_unclassified') return 'พบวัตถุ แต่ยังระบุประเภทขยะไม่ได้';
@@ -245,7 +274,7 @@ export default function ScanHistory() {
       {selected && <div className={styles.backdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}>
         <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="scan-detail-title">
           <header className={styles.modalHeader}><div><p className={styles.eyebrow}>SCAN DETAIL</p><h2 id="scan-detail-title">{selected.object_name_th || selected.request_id}</h2></div><button type="button" aria-label="ปิดรายละเอียด" onClick={() => setSelected(null)}>ปิด</button></header>
-          {selected.image_available ? <ScanImage key={selected.request_id} requestId={selected.request_id} kind="detail" className={styles.largeImage} alt={`Captured ${selected.object_name_th || 'scan'}`} loading="eager" src={selected.poc ? pocImageUrl(selected.request_id) : undefined} /> : <div className={styles.noImage}>ไม่มีภาพสำหรับรายการนี้</div>}
+          {selected.image_available ? <DetailImage key={selected.request_id} scan={selected} /> : <div className={styles.noImage}>ไม่มีภาพสำหรับรายการนี้</div>}
           <ScanChips scan={selected} />
           {selected.poc && <PocDetails poc={selected.poc} />}
           {classificationMessage(selected) && <p className={styles.classificationMessage}>{classificationMessage(selected)}</p>}

@@ -145,6 +145,8 @@ class ScanHistoryService:
                 else None
             )
             item["image_available"] = bool(image_path and image_path.is_file())
+            crop_path = self._crop_path(record, image_path)
+            item["crop_available"] = bool(crop_path and crop_path.is_file())
             items.append(item)
         return {
             "items": items,
@@ -174,13 +176,23 @@ class ScanHistoryService:
             return None
         return target
 
-    def image_path(self, request_id: str) -> Path:
+    @staticmethod
+    def _crop_path(record: Dict[str, Any], image_path: Optional[Path]) -> Optional[Path]:
+        request_id = record.get("request_id")
+        if image_path is None or not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
+            return None
+        # The crop sits beside its original, so it inherits the original's safe location.
+        return image_path.parent / f"{request_id}_crop.png"
+
+    def image_path(self, request_id: str, kind: str = "original") -> Path:
         if not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
             raise ScanNotFoundError("The requested scan image is not available")
         for record in self._records():
             if record.get("request_id") != request_id:
                 continue
             path = self._safe_image_path(record)
+            if kind == "crop":
+                path = self._crop_path(record, path)
             if path is None or not path.is_file():
                 break
             return path
