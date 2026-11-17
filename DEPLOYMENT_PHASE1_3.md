@@ -78,6 +78,26 @@ MODEL_BASE_URL=http://127.0.0.1:8001
 The backend address is consumed only by server-side Next.js proxy routes; users
 open `http://localhost:3002`.
 
+### EcoAlCle service exposure model
+
+The kiosk's only browser-facing application port is **3002**. Browser code must
+call same-origin Next.js routes (`/api/classify` and other `/api/...` routes);
+it must never call ports 8001 or 8002 directly.
+
+- FastAPI listens on `127.0.0.1:8001` for local deployments, or on an
+  un-published private Docker network when containerized. It is not a public
+  browser/API port.
+- YOLO listens on **`127.0.0.1:8002` only** in the server-process deployment.
+  FastAPI calls it at `http://127.0.0.1:8002/detect`. A future detector
+  container must stay on a private network and must not publish its port to
+  `0.0.0.0`.
+- Do not change port bindings for existing LiteLLM, Ollama, proxy, n8n,
+  database, or other containers as part of EcoAlCle work.
+
+These are intended boundaries, not authorization to restart/redeploy services.
+Verify them read-only before deployment and report any deviation rather than
+changing a running binding in place.
+
 ## Staged deployment procedure
 
 1. Obtain administrator approval for the backend image, runtime environment
