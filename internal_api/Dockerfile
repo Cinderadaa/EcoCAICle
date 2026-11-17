@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -10,14 +11,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=secret,id=local_ca,required=false \
+    if [ -f /run/secrets/local_ca ]; then \
+        pip install --cert /run/secrets/local_ca --no-cache-dir -r requirements.txt; \
+    else \
+        pip install --no-cache-dir -r requirements.txt; \
+    fi
 
-COPY app.py mapping_config.py mapping_service.py model_request.py inference_storage.py review_service.py scan_history.py ./
-COPY config ./config
+COPY app.py historical_poc.py mapping_config.py mapping_service.py model_request.py inference_storage.py review_service.py scan_history.py ./internal_api/
+COPY config ./internal_api/config
 
 RUN useradd --create-home appuser
 USER appuser
 
 EXPOSE 8001
 
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "internal_api.app:app", "--host", "0.0.0.0", "--port", "8001"]
