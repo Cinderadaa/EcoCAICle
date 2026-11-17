@@ -37,6 +37,8 @@ ELIGIBLE_CONFIDENCE = 0.50
 MODES = ("shadow", "crop")
 DETECTOR_MIME_TYPES = ("image/jpeg", "image/png")
 MAX_RESPONSE_BYTES = 256 * 1024
+DEFAULT_DETECT_MAX_PIXELS = 12_000_000
+DETECTOR_HARD_MAX_PIXELS = 16_000_000  # detector_service rejects larger images with 413
 CROP_MIME_TYPE = "image/png"
 
 Opener = Callable[[urllib.request.Request, float], object]
@@ -49,6 +51,7 @@ class DetectorSettings:
     url: str = DEFAULT_URL
     padding: float = DEFAULT_PADDING
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    detect_max_pixels: int = DEFAULT_DETECT_MAX_PIXELS
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "DetectorSettings":
@@ -74,7 +77,20 @@ class DetectorSettings:
             LOGGER.warning("YOLO_DETECTOR_TIMEOUT_SECONDS must be positive; using default")
             timeout = DEFAULT_TIMEOUT_SECONDS
 
-        return cls(enabled=enabled, mode=mode, url=url, padding=padding, timeout_seconds=timeout)
+        max_pixels = DEFAULT_DETECT_MAX_PIXELS
+        raw_max_pixels = env.get("YOLO_DETECT_MAX_PIXELS")
+        if raw_max_pixels not in (None, ""):
+            try:
+                parsed = int(raw_max_pixels)
+            except (TypeError, ValueError):
+                parsed = 0
+            if parsed > 0:
+                max_pixels = min(parsed, DETECTOR_HARD_MAX_PIXELS)
+            else:
+                LOGGER.warning("YOLO_DETECT_MAX_PIXELS must be a positive integer; using default")
+
+        return cls(enabled=enabled, mode=mode, url=url, padding=padding,
+                   timeout_seconds=timeout, detect_max_pixels=max_pixels)
 
 
 @dataclass(frozen=True)
@@ -137,6 +153,8 @@ def _post_for_detections(image_bytes: bytes, mime_type: str, settings: DetectorS
             if callable(close):
                 close()
     except urllib.error.URLError as exc:
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 413:
+            raise DetectorError("image_too_large") from None
         if isinstance(exc.reason, (socket.timeout, TimeoutError)):
             raise DetectorError("timeout") from None
         raise DetectorError("detector_error") from None
@@ -215,6 +233,32 @@ def _crop_png(image_bytes: bytes, width: int, height: int, box: tuple) -> bytes:
             return buffer.getvalue()
 
 
+def _scaled_dims(width: int, height: int, max_pixels: int) -> tuple:
+    if width * height <= max_pixels:
+        return width, height
+    scale = math.sqrt(max_pixels / (width * height))
+    return max(1, math.floor(width * scale)), max(1, math.floor(height * scale))
+
+
+def _detection_input(image_bytes: bytes, mime_type: str, max_pixels: int) -> tuple:
+    """Return (bytes, mime, width, height, detect_width, detect_height).
+
+    Oversized images are downscaled to JPEG for detection only. Boxes are mapped
+    back to original pixels, and the crop is always taken from the original bytes.
+    """
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        source.load()
+        width, height = source.size
+        det_width, det_height = _scaled_dims(width, height, max_pixels)
+        if (det_width, det_height) == (width, height):
+            return image_bytes, mime_type, width, height, width, height
+        with source.convert("RGB") as rgb:
+            resized = rgb.resize((det_width, det_height), Image.LANCZOS)
+            buffer = io.BytesIO()
+            resized.save(buffer, format="JPEG", quality=92)
+    return buffer.getvalue(), "image/jpeg", width, height, det_width, det_height
+
+
 def _original(image_bytes: bytes, mime_type: str, status: str, reason: str, **details) -> QwenImage:
     return QwenImage(image_bytes=image_bytes, mime_type=mime_type, status=status, reason=reason, **details)
 
@@ -257,10 +301,18 @@ def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSet
         return _original(image_bytes, mime_type, "fallback", "unsupported_mime_type")
 
     try:
-        payload = _post_for_detections(image_bytes, mime_type, settings, opener)
+        detect_bytes, detect_mime, width, height, det_width, det_height = _detection_input(
+            image_bytes, mime_type, settings.detect_max_pixels)
+    except Exception:
+        return _original(image_bytes, mime_type, "fallback", "unreadable_image")
+
+    try:
+        payload = _post_for_detections(detect_bytes, detect_mime, settings, opener)
         detections = _validated_detections(payload)
     except DetectorError as exc:
         return _original(image_bytes, mime_type, "fallback", exc.reason)
+    if payload["image_width"] != det_width or payload["image_height"] != det_height:
+        return _original(image_bytes, mime_type, "fallback", "size_mismatch")
 
     count = len(detections)
     if count == 0:
@@ -278,9 +330,12 @@ def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSet
         return _original(image_bytes, mime_type, "shadow", "shadow_mode",
                          detection_count=1, confidence=confidence)
 
-    width = int(payload["image_width"])
-    height = int(payload["image_height"])
-    box = _padded_box(detection["box_xyxy"], width, height, settings.padding)
+    # Map detector-space box back to original pixels before padding and cropping.
+    scale_x = width / det_width
+    scale_y = height / det_height
+    x1, y1, x2, y2 = detection["box_xyxy"]
+    original_box = (x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y)
+    box = _padded_box(original_box, width, height, settings.padding)
     try:
         crop = _crop_png(image_bytes, width, height, box)
     except DetectorError as exc:

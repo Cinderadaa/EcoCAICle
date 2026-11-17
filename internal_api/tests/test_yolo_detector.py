@@ -38,7 +38,8 @@ def detector_opener(payload=None, *, raw=None, error=None):
     calls = []
 
     def opener(request, timeout):
-        calls.append({"url": request.full_url, "timeout": timeout, "content_type": request.get_header("Content-type")})
+        calls.append({"url": request.full_url, "timeout": timeout, "content_type": request.get_header("Content-type"),
+                      "body": request.data})
         if error is not None:
             raise error
         body = raw if raw is not None else json.dumps(payload).encode()
@@ -231,6 +232,67 @@ class FallbackTest(unittest.TestCase):
 
         result = prepare_qwen_image(original, "image/jpeg", ON, opener=broken)
         self.assert_fallback(result, "detector_error", original)
+
+
+class DownscaleTest(unittest.TestCase):
+    """Oversized images are downscaled for detection only; boxes map back to original pixels."""
+
+    MAX_PIXELS = 10_000  # 200x100 = 20,000 px, so the detector sees a smaller JPEG
+
+    def settings(self):
+        return DetectorSettings(enabled=True, mode="crop", url="http://127.0.0.1:8002/detect",
+                                padding=0.10, timeout_seconds=2.0, detect_max_pixels=self.MAX_PIXELS)
+
+    def test_default_and_env_max_pixels(self):
+        self.assertEqual(DetectorSettings.from_env({}).detect_max_pixels, 12_000_000)
+        self.assertEqual(DetectorSettings.from_env({"YOLO_DETECT_MAX_PIXELS": "5000"}).detect_max_pixels, 5000)
+        self.assertEqual(DetectorSettings.from_env({"YOLO_DETECT_MAX_PIXELS": "999999999"}).detect_max_pixels,
+                         16_000_000)
+        self.assertEqual(DetectorSettings.from_env({"YOLO_DETECT_MAX_PIXELS": "-3"}).detect_max_pixels, 12_000_000)
+
+    def test_oversized_image_is_sent_downscaled_and_box_maps_to_original(self):
+        from internal_api import yolo_detector as yd
+
+        dw, dh = yd._scaled_dims(200, 100, self.MAX_PIXELS)
+        self.assertLessEqual(dw * dh, self.MAX_PIXELS)
+        original = jpeg_bytes(200, 100)
+        # Box is given in detector (downscaled) coordinates.
+        opener = detector_opener(payload([det(0.9, (30.0, 10.0, 100.0, 50.0))], width=dw, height=dh))
+        result = prepare_qwen_image(original, "image/jpeg", self.settings(), opener=opener)
+
+        sent = Image.open(io.BytesIO(opener.calls[0]["body"]))
+        self.assertEqual(sent.size, (dw, dh))
+        self.assertEqual(sent.format, "JPEG")
+        self.assertEqual(result.status, "crop")
+
+        sx, sy = 200 / dw, 100 / dh
+        expected_box = yd._padded_box((30 * sx, 10 * sy, 100 * sx, 50 * sy), 200, 100, 0.10)
+        self.assertEqual(result.crop_box, expected_box)
+        with Image.open(io.BytesIO(result.image_bytes)) as cropped:
+            self.assertEqual(cropped.size, (expected_box[2] - expected_box[0], expected_box[3] - expected_box[1]))
+
+    def test_detector_size_not_matching_downscale_is_rejected(self):
+        original = jpeg_bytes(200, 100)
+        opener = detector_opener(payload([det()], width=200, height=100))
+        result = prepare_qwen_image(original, "image/jpeg", self.settings(), opener=opener)
+        self.assertEqual(result.status, "fallback")
+        self.assertEqual(result.reason, "size_mismatch")
+        self.assertIs(result.image_bytes, original)
+
+    def test_small_image_is_sent_unchanged(self):
+        original = jpeg_bytes(200, 100)
+        opener = detector_opener(payload([det()]))
+        prepare_qwen_image(original, "image/jpeg", DetectorSettings(
+            enabled=True, mode="shadow", detect_max_pixels=10**9), opener=opener)
+        self.assertEqual(opener.calls[0]["body"], original)
+
+    def test_413_from_detector_is_labelled_image_too_large(self):
+        original = jpeg_bytes(200, 100)
+        error = urllib.error.HTTPError("http://127.0.0.1:8002/detect", 413, "too large", None, None)
+        result = prepare_qwen_image(original, "image/jpeg", self.settings(),
+                                    opener=detector_opener(error=error))
+        self.assertEqual(result.reason, "image_too_large")
+        self.assertIs(result.image_bytes, original)
 
 
 class IsolationTest(unittest.TestCase):
