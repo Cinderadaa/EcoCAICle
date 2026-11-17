@@ -261,16 +261,24 @@ class InferenceStorage:
         )
 
     def save_crop(self, original: StoredImage, request_id: str, image_bytes: bytes) -> str:
-        """Save the YOLO crop beside its original, as <request_id>_crop.png. Originals are never changed."""
+        return self.save_sidecar(original, request_id, "_crop", "png", image_bytes)
+
+    SIDECAR_SUFFIXES = {"_crop": "png", "_boxed": "jpg"}
+
+    def save_sidecar(self, original: StoredImage, request_id: str, suffix: str, extension: str,
+                     image_bytes: bytes) -> str:
+        """Save a derived image beside its original as <request_id><suffix>.<ext>. Originals are never changed."""
         self._ensure_initialized()
         if not REQUEST_ID_PATTERN.fullmatch(request_id):
             raise StorageFailure("request_id is not safe for a generated filename")
+        if self.SIDECAR_SUFFIXES.get(suffix) != extension:
+            raise StorageFailure("unsupported derived image type")
         original_relative = Path(original.image_id)
         if original_relative.is_absolute() or ".." in original_relative.parts or original_relative.parts[:1] != ("images",):
             raise StorageFailure("original image_id is not a safe relative path")
         directory = self.config.root / original_relative.parent
-        target = directory / f"{request_id}_crop.png"
-        temporary = directory / f".{request_id}_crop.png.tmp"
+        target = directory / f"{request_id}{suffix}.{extension}"
+        temporary = directory / f".{request_id}{suffix}.{extension}.tmp"
         try:
             directory.mkdir(parents=True, exist_ok=True)
             with open(temporary, "xb") as output:

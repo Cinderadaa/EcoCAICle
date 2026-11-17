@@ -26,7 +26,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 LOGGER = logging.getLogger("ecoalcle.yolo_detector")
 
@@ -104,6 +104,8 @@ class QwenImage:
     detection_count: Optional[int] = None
     confidence: Optional[float] = None
     crop_box: Optional[tuple] = None
+    # Every valid detection, mapped to original pixels, for the review overlay.
+    detections: tuple = ()
 
     @property
     def cropped(self) -> bool:
@@ -314,25 +316,34 @@ def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSet
     if payload["image_width"] != det_width or payload["image_height"] != det_height:
         return _original(image_bytes, mime_type, "fallback", "size_mismatch")
 
+    scale_x = width / det_width
+    scale_y = height / det_height
+    mapped = tuple(
+        {
+            "confidence": d["confidence"],
+            "box_xyxy": tuple(v * s for v, s in zip(d["box_xyxy"], (scale_x, scale_y, scale_x, scale_y))),
+        }
+        for d in detections
+    )
+
     count = len(detections)
     if count == 0:
-        return _original(image_bytes, mime_type, "fallback", "zero_detections", detection_count=0)
+        return _original(image_bytes, mime_type, "fallback", "zero_detections", detection_count=0, detections=mapped)
     if count > 1:
-        return _original(image_bytes, mime_type, "fallback", "multiple_detections", detection_count=count)
+        return _original(image_bytes, mime_type, "fallback", "multiple_detections", detection_count=count,
+                         detections=mapped)
 
     detection = detections[0]
     confidence = detection["confidence"]
     if confidence < ELIGIBLE_CONFIDENCE:
         return _original(image_bytes, mime_type, "fallback", "ineligible_detection",
-                         detection_count=1, confidence=confidence)
+                         detection_count=1, confidence=confidence, detections=mapped)
 
     if settings.mode == "shadow":
         return _original(image_bytes, mime_type, "shadow", "shadow_mode",
-                         detection_count=1, confidence=confidence)
+                         detection_count=1, confidence=confidence, detections=mapped)
 
     # Map detector-space box back to original pixels before padding and cropping.
-    scale_x = width / det_width
-    scale_y = height / det_height
     x1, y1, x2, y2 = detection["box_xyxy"]
     original_box = (x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y)
     box = _padded_box(original_box, width, height, settings.padding)
@@ -340,10 +351,28 @@ def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSet
         crop = _crop_png(image_bytes, width, height, box)
     except DetectorError as exc:
         return _original(image_bytes, mime_type, "fallback", exc.reason,
-                         detection_count=1, confidence=confidence)
+                         detection_count=1, confidence=confidence, detections=mapped)
     except Exception:
         return _original(image_bytes, mime_type, "fallback", "crop_error",
-                         detection_count=1, confidence=confidence)
+                         detection_count=1, confidence=confidence, detections=mapped)
 
     return QwenImage(image_bytes=crop, mime_type=CROP_MIME_TYPE, status="crop", reason="single_eligible_detection",
-                     detection_count=1, confidence=confidence, crop_box=box)
+                     detection_count=1, confidence=confidence, crop_box=box, detections=mapped)
+
+
+def render_boxed_jpeg(image_bytes: bytes, detections, crop_box=None) -> bytes:
+    """Draw detections (red) and the crop region (green) on the original image for review."""
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        source.load()
+        canvas = source.convert("RGB")
+    draw = ImageDraw.Draw(canvas)
+    line = max(3, round(min(canvas.size) / 200))
+    for detection in detections:
+        x1, y1, x2, y2 = detection["box_xyxy"]
+        draw.rectangle([x1, y1, x2, y2], outline=(230, 30, 30), width=line)
+        draw.text((x1 + line * 2, y1 + line * 2), f'{detection["confidence"]:.2f}', fill=(230, 30, 30))
+    if crop_box:
+        draw.rectangle(list(crop_box), outline=(30, 200, 60), width=line)
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()

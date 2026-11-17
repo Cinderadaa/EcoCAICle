@@ -53,7 +53,7 @@ try:  # Supports both Docker's working directory and package-style imports.
     )
     from .scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from .historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
-    from .yolo_detector import DetectorSettings, prepare_qwen_image
+    from .yolo_detector import DetectorSettings, prepare_qwen_image, render_boxed_jpeg
     from .inference_storage import REQUEST_ID_PATTERN
 except ImportError:  # pragma: no cover - exercised when running app.py directly
     from mapping_config import (
@@ -85,7 +85,7 @@ except ImportError:  # pragma: no cover - exercised when running app.py directly
     )
     from scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
-    from yolo_detector import DetectorSettings, prepare_qwen_image
+    from yolo_detector import DetectorSettings, prepare_qwen_image, render_boxed_jpeg
     from inference_storage import REQUEST_ID_PATTERN
 
 try:
@@ -1440,6 +1440,11 @@ async def scan_history_crop_image(request: Request, request_id: str) -> Response
     return _scan_image_response(request, request_id, "crop")
 
 
+@app.get("/scan-history/images/{request_id}/boxed")
+async def scan_history_boxed_image(request: Request, request_id: str) -> Response:
+    return _scan_image_response(request, request_id, "boxed")
+
+
 def _scan_image_response(request: Request, request_id: str, kind: str) -> Response:
     _require_local_scan_history(request)
     try:
@@ -1669,6 +1674,15 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             await asyncio.to_thread(PHASE4_STORAGE.save_crop, stored_image, request_id, qwen_image.image_bytes)
         except Exception as exc:
             LOGGER.warning("Crop save failed request_id=%s error_type=%s", request_id, type(exc).__name__)
+    if qwen_image.detections and stored_image is not None:
+        # Review overlay: all detections on the original (plus the crop region when cropped).
+        try:
+            boxed = await asyncio.to_thread(
+                render_boxed_jpeg, image_bytes, qwen_image.detections, qwen_image.crop_box,
+            )
+            await asyncio.to_thread(PHASE4_STORAGE.save_sidecar, stored_image, request_id, "_boxed", "jpg", boxed)
+        except Exception as exc:
+            LOGGER.warning("Boxed image save failed request_id=%s error_type=%s", request_id, type(exc).__name__)
 
     inference_started_at = time.perf_counter()
     finish_reason: Optional[str] = None

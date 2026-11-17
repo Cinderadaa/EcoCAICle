@@ -295,6 +295,43 @@ class DownscaleTest(unittest.TestCase):
         self.assertIs(result.image_bytes, original)
 
 
+class OverlayTest(unittest.TestCase):
+    def test_detections_are_returned_in_original_pixels(self):
+        from internal_api import yolo_detector as yd
+
+        dw, dh = yd._scaled_dims(200, 100, 10_000)
+        original = jpeg_bytes(200, 100)
+        opener = detector_opener(payload([det(0.9, (30.0, 10.0, 100.0, 50.0))], width=dw, height=dh))
+        settings = DetectorSettings(enabled=True, mode="shadow", detect_max_pixels=10_000)
+        result = prepare_qwen_image(original, "image/jpeg", settings, opener=opener)
+
+        sx, sy = 200 / dw, 100 / dh
+        self.assertEqual(len(result.detections), 1)
+        self.assertEqual(result.detections[0]["box_xyxy"], (30 * sx, 10 * sy, 100 * sx, 50 * sy))
+
+    def test_fallback_still_reports_detections_for_overlay(self):
+        original = jpeg_bytes(200, 100)
+        opener = detector_opener(payload([det(0.9, (10.0, 10.0, 60.0, 60.0)), det(0.8, (100.0, 10.0, 150.0, 60.0))]))
+        result = prepare_qwen_image(original, "image/jpeg", ON, opener=opener)
+        self.assertEqual(result.reason, "multiple_detections")
+        self.assertEqual(len(result.detections), 2)
+
+    def test_render_boxed_jpeg_keeps_size_and_draws_boxes(self):
+        from internal_api.yolo_detector import render_boxed_jpeg
+
+        original = jpeg_bytes(200, 100)
+        boxed = render_boxed_jpeg(original, [{"confidence": 0.9, "box_xyxy": (30.0, 10.0, 100.0, 50.0)}],
+                                  crop_box=(20, 5, 110, 60))
+        with Image.open(io.BytesIO(boxed)) as rendered:
+            self.assertEqual(rendered.format, "JPEG")
+            self.assertEqual(rendered.size, (200, 100))
+            # Red box edge pixel is present, so the overlay was actually drawn.
+            red_pixels = sum(1 for px in rendered.convert("RGB").getdata() if px[0] > 180 and px[1] < 80)
+            self.assertGreater(red_pixels, 50)
+        # Original bytes are not modified by rendering.
+        self.assertEqual(Image.open(io.BytesIO(original)).size, (200, 100))
+
+
 class IsolationTest(unittest.TestCase):
     def test_module_does_not_import_torch_or_ultralytics(self):
         code = ("import sys; import internal_api.yolo_detector; "

@@ -67,6 +67,23 @@ class CropStorageTest(unittest.TestCase):
         with self.assertRaises(ScanNotFoundError):
             service.image_path(self.request_id, kind="crop")
 
+    def test_boxed_overlay_is_saved_and_reported(self):
+        stored = self.storage.save_image(self.request_id, ORIGINAL, METADATA)
+        self._record(stored)
+        service = ScanHistoryService(self.storage)
+        self.assertFalse(service.list_scans()["items"][0]["boxed_available"])
+
+        boxed_id = self.storage.save_sidecar(stored, self.request_id, "_boxed", "jpg", b"\xff\xd8boxed")
+        self.assertEqual((self.root / boxed_id).read_bytes(), b"\xff\xd8boxed")
+        self.assertTrue(service.list_scans()["items"][0]["boxed_available"])
+        self.assertEqual(service.image_path(self.request_id, kind="boxed").read_bytes(), b"\xff\xd8boxed")
+        self.assertEqual(service.image_path(self.request_id).read_bytes(), ORIGINAL)
+
+    def test_sidecar_rejects_unknown_type(self):
+        stored = self.storage.save_image(self.request_id, ORIGINAL, METADATA)
+        with self.assertRaises(StorageFailure):
+            self.storage.save_sidecar(stored, self.request_id, "_evil", "jpg", b"x")
+
     def test_crop_rejects_unsafe_original_path(self):
         unsafe = StoredImage(image_id="../outside.jpg", image_path="../outside.jpg",
                              mime_type="image/jpeg", extension="jpg")

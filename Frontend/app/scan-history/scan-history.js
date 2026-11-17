@@ -39,26 +39,45 @@ function cropImageUrl(requestId) {
   return `/api/scan-history/${encodeURIComponent(requestId)}/crop`;
 }
 
-// Detail-only toggle between the original capture and the crop Qwen saw (when one was saved).
+function boxedImageUrl(requestId) {
+  return `/api/scan-history/${encodeURIComponent(requestId)}/boxed`;
+}
+
+// Detail-only view switch: original capture, detector boxes, and the crop Qwen saw.
+// Each option appears only when its file exists for this scan.
 function DetailImage({ scan }) {
   const [view, setView] = useState('original');
-  const showCrop = view === 'crop' && scan.crop_available;
+  const options = [
+    { id: 'original', label: 'ภาพต้นฉบับ', available: true },
+    { id: 'boxed', label: 'ภาพที่มีกรอบตรวจจับ', available: Boolean(scan.boxed_available) },
+    { id: 'crop', label: 'ภาพที่ครอปให้ Qwen', available: Boolean(scan.crop_available) },
+  ].filter((option) => option.available);
+  const current = options.some((option) => option.id === view) ? view : 'original';
+  const srcByView = {
+    original: scan.poc ? pocImageUrl(scan.request_id) : undefined,
+    boxed: boxedImageUrl(scan.request_id),
+    crop: cropImageUrl(scan.request_id),
+  };
+  const altByView = { original: 'Captured', boxed: 'Detected boxes on', crop: 'Cropped' };
   return (
     <>
-      {scan.crop_available && (
+      {options.length > 1 && (
         <div role="group" aria-label="เลือกมุมมองภาพ">
-          <button type="button" aria-pressed={!showCrop} onClick={() => setView('original')}>ภาพต้นฉบับ</button>
-          <button type="button" aria-pressed={showCrop} onClick={() => setView('crop')}>ภาพที่ครอปให้ Qwen</button>
+          {options.map((option) => (
+            <button key={option.id} type="button" aria-pressed={current === option.id} onClick={() => setView(option.id)}>
+              {option.label}
+            </button>
+          ))}
         </div>
       )}
       <ScanImage
-        key={`${scan.request_id}-${showCrop ? 'crop' : 'original'}`}
+        key={`${scan.request_id}-${current}`}
         requestId={scan.request_id}
         kind="detail"
         className={styles.largeImage}
-        alt={`${showCrop ? 'Cropped' : 'Captured'} ${scan.object_name_th || 'scan'}`}
+        alt={`${altByView[current]} ${scan.object_name_th || 'scan'}`}
         loading="eager"
-        src={showCrop ? cropImageUrl(scan.request_id) : scan.poc ? pocImageUrl(scan.request_id) : undefined}
+        src={srcByView[current]}
       />
     </>
   );
