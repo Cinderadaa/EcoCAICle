@@ -18,7 +18,7 @@ RUN --mount=type=secret,id=local_ca,required=false \
         pip install --no-cache-dir -r requirements.txt; \
     fi
 
-COPY app.py historical_poc.py mapping_config.py mapping_service.py model_request.py inference_storage.py review_service.py scan_history.py ./internal_api/
+COPY app.py historical_poc.py mapping_config.py mapping_service.py model_request.py inference_storage.py review_service.py scan_history.py yolo_detector.py ./internal_api/
 COPY config ./internal_api/config
 
 RUN useradd --create-home appuser

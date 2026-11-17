@@ -53,6 +53,7 @@ try:  # Supports both Docker's working directory and package-style imports.
     )
     from .scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from .historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
+    from .yolo_detector import DetectorSettings, prepare_qwen_image
     from .inference_storage import REQUEST_ID_PATTERN
 except ImportError:  # pragma: no cover - exercised when running app.py directly
     from mapping_config import (
@@ -84,6 +85,7 @@ except ImportError:  # pragma: no cover - exercised when running app.py directly
     )
     from scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
+    from yolo_detector import DetectorSettings, prepare_qwen_image
     from inference_storage import REQUEST_ID_PATTERN
 
 try:
@@ -117,6 +119,7 @@ def _timeout_seconds_from_environment(value: object = None) -> int:
 
 
 QWEN_REQUEST_TIMEOUT_SECONDS = _timeout_seconds_from_environment()
+YOLO_DETECTOR_SETTINGS = DetectorSettings.from_env()
 GLASS_PET_REVIEW_CONFIDENCE_GAP = 0.15
 PROMPT_VERSION = os.environ.get("ECOCAICLE_PROMPT_VERSION") or "qwen-waste-classification-v12"
 REVIEWER_TOKEN = os.environ.get("ECOCAICLE_REVIEWER_TOKEN")
@@ -1642,6 +1645,13 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         )
         return response
 
+    # Optional YOLO step over HTTP. Only the bytes sent to Qwen may change; the stored
+    # original above is never replaced. Never raises: every failure sends the original.
+    qwen_image = await asyncio.to_thread(
+        prepare_qwen_image, image_bytes, image_metadata.mime_type, YOLO_DETECTOR_SETTINGS,
+        request_id=request_id,
+    )
+
     inference_started_at = time.perf_counter()
     finish_reason: Optional[str] = None
     content_length = 0
@@ -1651,7 +1661,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     parsed_model_response: Optional[tuple[str, str, str, str, str, bool, bool, float, object, list[dict[str, object]]]] = None
     try:
         classification = await asyncio.to_thread(
-            classify_image_bytes, image_bytes, image_metadata.mime_type,
+            classify_image_bytes, qwen_image.image_bytes, qwen_image.mime_type,
         )
         raw_prediction = str(classification["raw_prediction"])
         parsed_model_response = classification["parsed_model_response"]
