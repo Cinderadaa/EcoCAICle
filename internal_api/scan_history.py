@@ -48,6 +48,9 @@ SCAN_METADATA_FIELDS = (
     "qwen_input_source",
     "qwen_input_width",
     "qwen_input_height",
+    "qwen_input_source",
+    "qwen_input_width",
+    "qwen_input_height",
     "error_type",
     "storage_error_type",
 )

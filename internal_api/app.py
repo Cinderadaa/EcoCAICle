@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import hmac
 import ipaddress
 import json
@@ -10,6 +11,7 @@ import mimetypes
 import os
 from pathlib import Path
 import socket
+from PIL import Image
 import ssl
 import time
 import uuid
@@ -117,6 +119,8 @@ def _timeout_seconds_from_environment(value: object = None) -> int:
 
 
 QWEN_REQUEST_TIMEOUT_SECONDS = _timeout_seconds_from_environment()
+QWEN_MAX_IMAGE_SIDE = max(1, int(os.environ.get("QWEN_MAX_IMAGE_SIDE", "1024")))
+QWEN_TRAY_CROP = os.environ.get("QWEN_TRAY_CROP", "").strip()
 GLASS_PET_REVIEW_CONFIDENCE_GAP = 0.15
 PROMPT_VERSION = os.environ.get("ECOCAICLE_PROMPT_VERSION") or "qwen-waste-classification-v12"
 REVIEWER_TOKEN = os.environ.get("ECOCAICLE_REVIEWER_TOKEN")
@@ -739,7 +743,9 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
                        timestamp: str, request_started_at: float,
                        inference_started_at: float, image_save_status: str,
                        storage_error_type: Optional[str],
-                       qwen_latency_ms: Optional[float] = None) -> dict[str, object]:
+                       qwen_latency_ms: Optional[float] = None,
+                       qwen_input_source: Optional[str] = None,
+                       qwen_input_dimensions: Optional[tuple[int, int]] = None) -> dict[str, object]:
     """Build a true absent-object result that cannot imply a bin."""
     reason = "no_object_visible"
     top_candidates = [
@@ -761,6 +767,9 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         visible_object_detected=False, classification_reason=reason,
         mapping_reason=reason,
         qwen_latency_ms=qwen_latency_ms,
+        qwen_input_source=qwen_input_source,
+        qwen_input_width=qwen_input_dimensions[0] if qwen_input_dimensions else None,
+        qwen_input_height=qwen_input_dimensions[1] if qwen_input_dimensions else None,
     )
     return {
         "request_id": request_id, "prompt_version": PROMPT_VERSION,
@@ -784,6 +793,9 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         "classification_reason": reason,
         "visible_object_detected": False,
         "qwen_latency_ms": qwen_latency_ms,
+        "qwen_input_source": qwen_input_source,
+        "qwen_input_width": qwen_input_dimensions[0] if qwen_input_dimensions else None,
+        "qwen_input_height": qwen_input_dimensions[1] if qwen_input_dimensions else None,
         "retry_message": NO_WASTE_RETRY_MESSAGE_TH,
         "preparation": _no_preparation("no_waste_detected"),
     }
@@ -930,6 +942,48 @@ def _extract_complete_model_content(result: dict) -> str:
     return content
 
 
+def _parse_tray_crop(value: str) -> Optional[tuple[int, int, int, int]]:
+    if not value:
+        return None
+    try:
+        coords = tuple(int(part.strip()) for part in value.split(","))
+    except (TypeError, ValueError):
+        LOGGER.warning("Invalid QWEN_TRAY_CROP; ignoring configured crop")
+        return None
+    if len(coords) != 4 or not (0 <= coords[0] < coords[2] and 0 <= coords[1] < coords[3]):
+        LOGGER.warning("Invalid QWEN_TRAY_CROP bounds; ignoring configured crop")
+        return None
+    return coords
+
+
+def prepare_qwen_image(image_bytes: bytes, mime_type: str) -> tuple[bytes, str, tuple[int, int], tuple[int, int], int, int, float]:
+    """Optionally crop configured tray coordinates and resize for Qwen in memory."""
+    started = time.perf_counter()
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        source.load()
+        original_dimensions = source.size
+        crop = _parse_tray_crop(QWEN_TRAY_CROP)
+        if crop:
+            crop = (max(0, crop[0]), max(0, crop[1]), min(source.width, crop[2]), min(source.height, crop[3]))
+            if crop[0] >= crop[2] or crop[1] >= crop[3]:
+                crop = None
+        rgb = source.convert("RGB")
+        working = rgb.crop(crop) if crop else rgb
+        working_dimensions = working.size
+        longest_side = max(working_dimensions)
+        if longest_side > QWEN_MAX_IMAGE_SIDE:
+            scale = QWEN_MAX_IMAGE_SIDE / longest_side
+            working = working.resize(
+                (max(1, round(working.width * scale)), max(1, round(working.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        output = io.BytesIO()
+        working.save(output, format="JPEG", quality=85)
+        prepared = output.getvalue()
+    resize_ms = round((time.perf_counter() - started) * 1000, 3)
+    return prepared, "image/jpeg", original_dimensions, working.size, len(image_bytes), len(prepared), resize_ms
+
+
 def classify_image_bytes(
     image_bytes: bytes,
     mime_type: str,
@@ -940,7 +994,10 @@ def classify_image_bytes(
     selected_provider = (provider or QWEN_PROVIDER).strip().lower()
     image_data_url = f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
     payload = _build_model_request_payload(image_data_url, selected_provider)
+    upload_started = time.perf_counter()
     result = _post_json(payload, selected_provider)
+    qwen_upload_ms = round((time.perf_counter() - upload_started) * 1000, 3)
+    parse_started = time.perf_counter()
     try:
         content = _extract_complete_model_content(result)
         parsed = _parse_validated_model_response(content)
@@ -962,6 +1019,7 @@ def classify_image_bytes(
             )
         if not isinstance(content, str):
             content = ""
+    qwen_parse_ms = round((time.perf_counter() - parse_started) * 1000, 3)
     message = result.get("message") if isinstance(result.get("message"), dict) else {}
     choices = result.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
@@ -981,6 +1039,8 @@ def classify_image_bytes(
         "reasoning_length": len(thinking) if isinstance(thinking, str) else 0,
         "category": parsed[0] if parsed else None,
         "confidence": parsed[7] if parsed else None,
+        "qwen_upload_ms": qwen_upload_ms,
+        "qwen_parse_ms": qwen_parse_ms,
     }
 
 
@@ -1206,6 +1266,9 @@ def _safe_inference_record(
     mapping_rule_name: Optional[str] = None,
     confidence_threshold_used: Optional[float] = None,
     qwen_latency_ms: Optional[float] = None,
+    qwen_input_source: Optional[str] = None,
+    qwen_input_width: Optional[int] = None,
+    qwen_input_height: Optional[int] = None,
 ) -> None:
     record = {
         "request_id": request_id,
@@ -1250,6 +1313,9 @@ def _safe_inference_record(
         "inference_latency_ms": _elapsed_ms(inference_started_at),
         "qwen_latency_ms": qwen_latency_ms,
         "total_latency_ms": _elapsed_ms(request_started_at),
+        "qwen_input_source": qwen_input_source,
+        "qwen_input_width": qwen_input_width,
+        "qwen_input_height": qwen_input_height,
         "error_type": error_type,
         "storage_error_type": storage_error_type,
     }
@@ -1574,14 +1640,22 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             type(exc).__name__,
         )
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    capture_ms = round((time.perf_counter() - request_started_at) * 1000, 3)
     LOGGER.info(
-        "Image validated request_id=%s mime_type=%s byte_count=%s",
-        request_id,
-        image_metadata.mime_type,
-        len(image_bytes),
+        "Image validated request_id=%s mime_type=%s byte_count=%s capture_ms=%s",
+        request_id, image_metadata.mime_type, len(image_bytes), capture_ms,
+    )
+    qwen_image_bytes, qwen_mime_type, original_dimensions, qwen_dimensions, qwen_bytes_before, qwen_bytes_after, resize_ms = prepare_qwen_image(
+        image_bytes, image_metadata.mime_type,
+    )
+    qwen_input_source = "original_resized"
+    LOGGER.info(
+        "Qwen image prepared request_id=%s source=%s bytes_before=%s bytes_after=%s original_dimensions=%s qwen_dimensions=%s resize_ms=%s",
+        request_id, qwen_input_source, qwen_bytes_before, qwen_bytes_after,
+        original_dimensions, qwen_dimensions, resize_ms,
     )
 
-    # Preserve the validated original image for storage and Qwen inference.
+    # Preserve the validated original image for storage; only the in-memory Qwen input is resized.
     try:
         stored_image = PHASE4_STORAGE.save_image(request_id, image_bytes, image_metadata)
         image_save_status = "saved"
@@ -1664,7 +1738,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     parsed_model_response: Optional[tuple[str, str, str, str, str, bool, bool, float, object, list[dict[str, object]]]] = None
     try:
         classification = await asyncio.to_thread(
-            classify_image_bytes, image_bytes, image_metadata.mime_type,
+            classify_image_bytes, qwen_image_bytes, qwen_mime_type,
         )
         raw_prediction = str(classification["raw_prediction"])
         parsed_model_response = classification["parsed_model_response"]
@@ -1672,6 +1746,12 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         content_length = int(classification["content_length"])
         reasoning_length = int(classification["reasoning_length"])
         completion_tokens = classification["completion_tokens"] if isinstance(classification["completion_tokens"], int) else None
+        qwen_latency_ms = _elapsed_ms(inference_started_at)
+        LOGGER.info(
+            "Qwen timing request_id=%s upload_ms=%s inference_ms=%s parse_ms=%s",
+            request_id, classification.get("qwen_upload_ms"), qwen_latency_ms,
+            classification.get("qwen_parse_ms"),
+        )
     except Exception as exc:
         qwen_latency_ms = _elapsed_ms(inference_started_at)
         detail = _model_api_error(exc)
@@ -1763,6 +1843,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             request_started_at=request_started_at, inference_started_at=inference_started_at,
             image_save_status=image_save_status, storage_error_type=storage_error_type,
             qwen_latency_ms=qwen_latency_ms,
+            qwen_input_source=qwen_input_source,
+            qwen_input_dimensions=qwen_dimensions,
         )
 
     assert parsed_model_response is not None
@@ -2001,6 +2083,9 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "confidence_threshold_used": mapping_decision.confidence_threshold_used,
         "object_name_override_applied": mapping_decision.object_name_override_applied,
         "status": status,
+        "qwen_input_source": qwen_input_source,
+        "qwen_input_width": qwen_dimensions[0],
+        "qwen_input_height": qwen_dimensions[1],
         "qwen_latency_ms": qwen_latency_ms,
         "total_latency_ms": _elapsed_ms(request_started_at),
     }
@@ -2037,5 +2122,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         mapping_rule_name=mapping_decision.mapping_rule_name,
         confidence_threshold_used=mapping_decision.confidence_threshold_used,
         qwen_latency_ms=qwen_latency_ms,
+        qwen_input_source=qwen_input_source,
+        qwen_input_width=qwen_dimensions[0],
+        qwen_input_height=qwen_dimensions[1],
     )
     return response
