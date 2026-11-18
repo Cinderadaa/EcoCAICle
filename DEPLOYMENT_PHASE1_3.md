@@ -87,7 +87,7 @@ it must never call ports 8001 or 8002 directly.
 - FastAPI listens on `127.0.0.1:8001` for local deployments, or on an
   un-published private Docker network when containerized. It is not a public
   browser/API port.
-- YOLO listens on **`127.0.0.1:8002` only** in the server-process deployment.
+- YOLO is not part of the current inference deployment; the backend sends images directly to Qwen.
   FastAPI calls it at `http://127.0.0.1:8002/detect`. A future detector
   container must stay on a private network and must not publish its port to
   `0.0.0.0`.

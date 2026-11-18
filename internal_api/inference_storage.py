@@ -260,42 +260,6 @@ class InferenceStorage:
             extension=metadata.extension,
         )
 
-    def save_crop(self, original: StoredImage, request_id: str, image_bytes: bytes) -> str:
-        return self.save_sidecar(original, request_id, "_crop", "png", image_bytes)
-
-    SIDECAR_SUFFIXES = {"_crop": "png", "_boxed": "jpg"}
-
-    def save_sidecar(self, original: StoredImage, request_id: str, suffix: str, extension: str,
-                     image_bytes: bytes) -> str:
-        """Save a derived image beside its original as <request_id><suffix>.<ext>. Originals are never changed."""
-        self._ensure_initialized()
-        if not REQUEST_ID_PATTERN.fullmatch(request_id):
-            raise StorageFailure("request_id is not safe for a generated filename")
-        if self.SIDECAR_SUFFIXES.get(suffix) != extension:
-            raise StorageFailure("unsupported derived image type")
-        original_relative = Path(original.image_id)
-        if original_relative.is_absolute() or ".." in original_relative.parts or original_relative.parts[:1] != ("images",):
-            raise StorageFailure("original image_id is not a safe relative path")
-        directory = self.config.root / original_relative.parent
-        target = directory / f"{request_id}{suffix}.{extension}"
-        temporary = directory / f".{request_id}{suffix}.{extension}.tmp"
-        try:
-            directory.mkdir(parents=True, exist_ok=True)
-            with open(temporary, "xb") as output:
-                os.chmod(temporary, 0o600)
-                output.write(image_bytes)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, target)
-            os.chmod(target, 0o600)
-        except FileExistsError as exc:
-            self._cleanup_temporary(temporary)
-            raise StorageFailure("Generated crop filename already exists") from exc
-        except OSError as exc:
-            self._cleanup_temporary(temporary)
-            raise StorageFailure(f"Could not save crop: {type(exc).__name__}") from exc
-        return (original_relative.parent / target.name).as_posix()
-
     @staticmethod
     def _cleanup_temporary(path: Path) -> None:
         try:

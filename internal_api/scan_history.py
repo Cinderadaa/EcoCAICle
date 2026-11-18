@@ -43,16 +43,9 @@ SCAN_METADATA_FIELDS = (
     "model_identifier",
     "prompt_version",
     "inference_latency_ms",
-    "yolo_detection_status",
-    "yolo_detection_count",
-    "yolo_selected_confidence",
-    "yolo_selected_box",
-    "yolo_latency_ms",
     "qwen_latency_ms",
     "total_latency_ms",
     "qwen_input_source",
-    "yolo_crop_width",
-    "yolo_crop_height",
     "qwen_input_width",
     "qwen_input_height",
     "error_type",
@@ -156,10 +149,6 @@ class ScanHistoryService:
                 else None
             )
             item["image_available"] = bool(image_path and image_path.is_file())
-            crop_path = self._crop_path(record, image_path)
-            item["crop_available"] = bool(crop_path and crop_path.is_file())
-            boxed_path = self._boxed_path(record, image_path)
-            item["boxed_available"] = bool(boxed_path and boxed_path.is_file())
             items.append(item)
         return {
             "items": items,
@@ -189,21 +178,6 @@ class ScanHistoryService:
             return None
         return target
 
-    @staticmethod
-    def _crop_path(record: Dict[str, Any], image_path: Optional[Path]) -> Optional[Path]:
-        request_id = record.get("request_id")
-        if image_path is None or not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
-            return None
-        # The crop sits beside its original, so it inherits the original's safe location.
-        return image_path.parent / f"{request_id}_crop.png"
-
-    @staticmethod
-    def _boxed_path(record: Dict[str, Any], image_path: Optional[Path]) -> Optional[Path]:
-        request_id = record.get("request_id")
-        if image_path is None or not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
-            return None
-        return image_path.parent / f"{request_id}_boxed.jpg"
-
     def image_path(self, request_id: str, kind: str = "original") -> Path:
         if not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
             raise ScanNotFoundError("The requested scan image is not available")
@@ -211,10 +185,6 @@ class ScanHistoryService:
             if record.get("request_id") != request_id:
                 continue
             path = self._safe_image_path(record)
-            if kind == "crop":
-                path = self._crop_path(record, path)
-            elif kind == "boxed":
-                path = self._boxed_path(record, path)
             if path is None or not path.is_file():
                 break
             return path
