@@ -53,7 +53,7 @@ try:  # Supports both Docker's working directory and package-style imports.
     )
     from .scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from .historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
-    from .yolo_detector import DetectorSettings, prepare_qwen_image, render_boxed_jpeg
+    from .yolo_detector import DetectorSettings, detect_person, prepare_qwen_image
     from .inference_storage import REQUEST_ID_PATTERN
 except ImportError:  # pragma: no cover - exercised when running app.py directly
     from mapping_config import (
@@ -85,7 +85,7 @@ except ImportError:  # pragma: no cover - exercised when running app.py directly
     )
     from scan_history import ScanHistoryService, ScanNotFoundError, ScanHistoryUnavailableError
     from historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
-    from yolo_detector import DetectorSettings, prepare_qwen_image, render_boxed_jpeg
+    from yolo_detector import DetectorSettings, detect_person, prepare_qwen_image
     from inference_storage import REQUEST_ID_PATTERN
 
 try:
@@ -741,8 +741,13 @@ def _is_no_waste_prediction(raw: object) -> bool:
 def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
                        timestamp: str, request_started_at: float,
                        inference_started_at: float, image_save_status: str,
-                       storage_error_type: Optional[str]) -> dict[str, object]:
+                       storage_error_type: Optional[str],
+                       person_detected: bool = False,
+                       yolo_image=None,
+                       qwen_latency_ms: Optional[float] = None) -> dict[str, object]:
     """Build a true absent-object result that cannot imply a bin."""
+    # A person in frame is still no waste; the reason only changes the kiosk message.
+    reason = "person_detected" if person_detected else "no_object_visible"
     top_candidates = [
         {"object_name_th": NO_WASTE_OBJECT_NAME_TH, "waste_category": "unknown",
          "material_subtype": "unknown", "confidence": score}
@@ -759,8 +764,19 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
         classification_status="invalid_capture", mapping_fallback=False,
         status="no_waste_detected", error_type=None, top_candidates=top_candidates,
-        visible_object_detected=False, classification_reason="no_object_visible",
-        mapping_reason="no_object_visible",
+        visible_object_detected=False, classification_reason=reason,
+        mapping_reason=reason,
+        yolo_detection_status=yolo_image.status if yolo_image else None,
+        yolo_detection_count=yolo_image.detection_count if yolo_image else None,
+        yolo_selected_confidence=yolo_image.confidence if yolo_image else None,
+        yolo_selected_box=yolo_image.selected_box if yolo_image else None,
+        yolo_latency_ms=yolo_image.yolo_latency_ms if yolo_image else None,
+        qwen_latency_ms=qwen_latency_ms,
+        qwen_input_source=yolo_image.qwen_input_source if yolo_image else None,
+        yolo_crop_width=yolo_image.crop_dimensions[0] if yolo_image and yolo_image.crop_dimensions else None,
+        yolo_crop_height=yolo_image.crop_dimensions[1] if yolo_image and yolo_image.crop_dimensions else None,
+        qwen_input_width=yolo_image.qwen_input_dimensions[0] if yolo_image and yolo_image.qwen_input_dimensions else None,
+        qwen_input_height=yolo_image.qwen_input_dimensions[1] if yolo_image and yolo_image.qwen_input_dimensions else None,
     )
     return {
         "request_id": request_id, "prompt_version": PROMPT_VERSION,
@@ -768,7 +784,7 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         "prediction": {"object_name_th": NO_WASTE_OBJECT_NAME_TH,
             "waste_category": "unknown", "material_subtype": "unknown",
             "visible_object_detected": False,
-            "classification_reason": "no_object_visible",
+            "classification_reason": reason,
             "resin_identification_code": "unknown", "visible_condition": "unknown",
             "confidence": 0.1, "top_candidates": top_candidates,
             "has_food_scraps": False, "has_liquid": False,
@@ -781,8 +797,20 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         "mapping_reason": "no_waste_detected", "mapping_version": MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
         "classification_status": "invalid_capture", "status": "no_waste_detected",
         "no_waste_detected": True, "valid_prediction": False,
-        "classification_reason": "no_object_visible",
+        "classification_reason": reason,
         "visible_object_detected": False,
+        "person_detected": person_detected,
+        "yolo_detection_status": yolo_image.status if yolo_image else None,
+        "yolo_detection_count": yolo_image.detection_count if yolo_image else None,
+        "yolo_selected_confidence": yolo_image.confidence if yolo_image else None,
+        "yolo_selected_box": list(yolo_image.selected_box) if yolo_image and yolo_image.selected_box else None,
+        "yolo_latency_ms": yolo_image.yolo_latency_ms if yolo_image else None,
+        "qwen_latency_ms": qwen_latency_ms,
+        "qwen_input_source": yolo_image.qwen_input_source if yolo_image else None,
+        "yolo_crop_width": yolo_image.crop_dimensions[0] if yolo_image and yolo_image.crop_dimensions else None,
+        "yolo_crop_height": yolo_image.crop_dimensions[1] if yolo_image and yolo_image.crop_dimensions else None,
+        "qwen_input_width": yolo_image.qwen_input_dimensions[0] if yolo_image and yolo_image.qwen_input_dimensions else None,
+        "qwen_input_height": yolo_image.qwen_input_dimensions[1] if yolo_image and yolo_image.qwen_input_dimensions else None,
         "retry_message": NO_WASTE_RETRY_MESSAGE_TH,
         "preparation": _no_preparation("no_waste_detected"),
     }
@@ -1204,6 +1232,17 @@ def _safe_inference_record(
     mapping_reason: Optional[str] = None,
     mapping_rule_name: Optional[str] = None,
     confidence_threshold_used: Optional[float] = None,
+    yolo_detection_status: Optional[str] = None,
+    yolo_detection_count: Optional[int] = None,
+    yolo_selected_confidence: Optional[float] = None,
+    yolo_selected_box: Optional[tuple] = None,
+    yolo_latency_ms: Optional[float] = None,
+    qwen_latency_ms: Optional[float] = None,
+    qwen_input_source: Optional[str] = None,
+    yolo_crop_width: Optional[int] = None,
+    yolo_crop_height: Optional[int] = None,
+    qwen_input_width: Optional[int] = None,
+    qwen_input_height: Optional[int] = None,
 ) -> None:
     record = {
         "request_id": request_id,
@@ -1246,7 +1285,18 @@ def _safe_inference_record(
         "model_identifier": MODEL,
         "prompt_version": PROMPT_VERSION,
         "inference_latency_ms": _elapsed_ms(inference_started_at),
+        "yolo_detection_status": yolo_detection_status,
+        "yolo_detection_count": yolo_detection_count,
+        "yolo_selected_confidence": yolo_selected_confidence,
+        "yolo_selected_box": list(yolo_selected_box) if yolo_selected_box else None,
+        "yolo_latency_ms": yolo_latency_ms,
+        "qwen_latency_ms": qwen_latency_ms,
         "total_latency_ms": _elapsed_ms(request_started_at),
+        "qwen_input_source": qwen_input_source,
+        "yolo_crop_width": yolo_crop_width,
+        "yolo_crop_height": yolo_crop_height,
+        "qwen_input_width": qwen_input_width,
+        "qwen_input_height": qwen_input_height,
         "error_type": error_type,
         "storage_error_type": storage_error_type,
     }
@@ -1588,8 +1638,45 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         len(image_bytes),
     )
 
-    # Persist the original bytes before inference so a model timeout, unknown
-    # result, low-confidence result, or mapping failure remains reviewable.
+    # Mandatory fail-closed YOLO gate. It runs before storage, Qwen, and mapping.
+    yolo_started_at = time.perf_counter()
+    qwen_image = await asyncio.to_thread(
+        prepare_qwen_image, image_bytes, image_metadata.mime_type, YOLO_DETECTOR_SETTINGS,
+        request_id=request_id,
+    )
+    yolo_latency_ms = qwen_image.yolo_latency_ms or _elapsed_ms(yolo_started_at)
+    yolo_box = qwen_image.selected_box
+    yolo_common = {
+        "yolo_detection_status": qwen_image.status,
+        "yolo_detection_count": qwen_image.detection_count,
+        "yolo_selected_confidence": qwen_image.confidence,
+        "yolo_selected_box": list(yolo_box) if yolo_box else None,
+        "yolo_latency_ms": yolo_latency_ms,
+        "qwen_latency_ms": None,
+        "total_latency_ms": _elapsed_ms(request_started_at),
+        "qwen_input_source": None,
+        "classification_reason": qwen_image.reason,
+    }
+    if qwen_image.status != "crop":
+        detector_error = qwen_image.status == "detector_error"
+        return JSONResponse(status_code=503 if detector_error else 200, content={
+            "request_id": request_id,
+            "status": "detector_error" if detector_error else "no_waste_detected",
+            "no_waste_detected": not detector_error,
+            "valid_prediction": False,
+            "classification_status": "api_error" if detector_error else "invalid_capture",
+            "classification_reason": qwen_image.reason,
+            "retry_message": (
+                "กรุณาวางขยะทีละหนึ่งชิ้นไว้กลางกรอบกล้อง"
+                if qwen_image.reason == "multiple_in_scan_zone"
+                else "กรุณาวางขยะเพียงหนึ่งชิ้นไว้กลางกรอบกล้อง"
+            ),
+            "prediction": None,
+            "bin_id": None, "bin_number": None, "bin_name": None, "mappedBin": None,
+            **yolo_common,
+        })
+
+    # Preserve the original only after YOLO has accepted exactly one object.
     try:
         stored_image = PHASE4_STORAGE.save_image(request_id, image_bytes, image_metadata)
         image_save_status = "saved"
@@ -1662,28 +1749,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         )
         return response
 
-    # Optional YOLO step over HTTP. Only the bytes sent to Qwen may change; the stored
-    # original above is never replaced. Never raises: every failure sends the original.
-    qwen_image = await asyncio.to_thread(
-        prepare_qwen_image, image_bytes, image_metadata.mime_type, YOLO_DETECTOR_SETTINGS,
-        request_id=request_id,
-    )
-    if qwen_image.cropped and stored_image is not None:
-        # Keep the crop that Qwen actually saw, beside the original. Failure never blocks the scan.
-        try:
-            await asyncio.to_thread(PHASE4_STORAGE.save_crop, stored_image, request_id, qwen_image.image_bytes)
-        except Exception as exc:
-            LOGGER.warning("Crop save failed request_id=%s error_type=%s", request_id, type(exc).__name__)
-    if qwen_image.detections and stored_image is not None:
-        # Review overlay: all detections on the original (plus the crop region when cropped).
-        try:
-            boxed = await asyncio.to_thread(
-                render_boxed_jpeg, image_bytes, qwen_image.detections, qwen_image.crop_box,
-            )
-            await asyncio.to_thread(PHASE4_STORAGE.save_sidecar, stored_image, request_id, "_boxed", "jpg", boxed)
-        except Exception as exc:
-            LOGGER.warning("Boxed image save failed request_id=%s error_type=%s", request_id, type(exc).__name__)
-
+    # The original is retained; the crop/resized Qwen input remains in memory only.
     inference_started_at = time.perf_counter()
     finish_reason: Optional[str] = None
     content_length = 0
@@ -1702,6 +1768,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         reasoning_length = int(classification["reasoning_length"])
         completion_tokens = classification["completion_tokens"] if isinstance(classification["completion_tokens"], int) else None
     except Exception as exc:
+        qwen_latency_ms = _elapsed_ms(inference_started_at)
         detail = _model_api_error(exc)
         response_status = 504 if _is_model_timeout(exc) else 502
         error_reason = str(exc)[:180] if isinstance(exc, ModelResponseError) else type(exc).__name__
@@ -1746,6 +1813,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         )
         return response
 
+    qwen_latency_ms = _elapsed_ms(inference_started_at)
     if parsed_model_response is None:
         reason = str(classification["parse_error"] or "Model response content is empty or invalid JSON")
         FALLBACK_METRICS["response_invalid"] += 1
@@ -1785,10 +1853,18 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
 
     if _is_no_waste_prediction(raw_prediction):
         LOGGER.info("No waste object detected request_id=%s", request_id)
+        # Original bytes, not the Qwen input: a crop could hide a person elsewhere in the frame.
+        person_detected = await asyncio.to_thread(
+            detect_person, image_bytes, image_metadata.mime_type, YOLO_DETECTOR_SETTINGS,
+            request_id=request_id,
+        ) is True
         return _no_waste_response(
             request_id=request_id, stored_image=stored_image, timestamp=timestamp,
             request_started_at=request_started_at, inference_started_at=inference_started_at,
             image_save_status=image_save_status, storage_error_type=storage_error_type,
+            person_detected=person_detected,
+            yolo_image=qwen_image,
+            qwen_latency_ms=qwen_latency_ms,
         )
 
     assert parsed_model_response is not None
@@ -2027,6 +2103,18 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "confidence_threshold_used": mapping_decision.confidence_threshold_used,
         "object_name_override_applied": mapping_decision.object_name_override_applied,
         "status": status,
+        "yolo_detection_status": qwen_image.status,
+        "yolo_detection_count": qwen_image.detection_count,
+        "yolo_selected_confidence": qwen_image.confidence,
+        "yolo_selected_box": list(qwen_image.selected_box) if qwen_image.selected_box else None,
+        "yolo_latency_ms": qwen_image.yolo_latency_ms,
+        "qwen_latency_ms": qwen_latency_ms,
+        "total_latency_ms": _elapsed_ms(request_started_at),
+        "qwen_input_source": qwen_image.qwen_input_source,
+        "yolo_crop_width": qwen_image.crop_dimensions[0] if qwen_image.crop_dimensions else None,
+        "yolo_crop_height": qwen_image.crop_dimensions[1] if qwen_image.crop_dimensions else None,
+        "qwen_input_width": qwen_image.qwen_input_dimensions[0] if qwen_image.qwen_input_dimensions else None,
+        "qwen_input_height": qwen_image.qwen_input_dimensions[1] if qwen_image.qwen_input_dimensions else None,
     }
     _safe_inference_record(
         request_id=request_id,
@@ -2060,5 +2148,16 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         mapping_reason=mapping_decision.mapping_reason,
         mapping_rule_name=mapping_decision.mapping_rule_name,
         confidence_threshold_used=mapping_decision.confidence_threshold_used,
+        yolo_detection_status=qwen_image.status,
+        yolo_detection_count=qwen_image.detection_count,
+        yolo_selected_confidence=qwen_image.confidence,
+        yolo_selected_box=qwen_image.selected_box,
+        yolo_latency_ms=qwen_image.yolo_latency_ms,
+        qwen_latency_ms=qwen_latency_ms,
+        qwen_input_source=qwen_image.qwen_input_source,
+        yolo_crop_width=qwen_image.crop_dimensions[0] if qwen_image.crop_dimensions else None,
+        yolo_crop_height=qwen_image.crop_dimensions[1] if qwen_image.crop_dimensions else None,
+        qwen_input_width=qwen_image.qwen_input_dimensions[0] if qwen_image.qwen_input_dimensions else None,
+        qwen_input_height=qwen_image.qwen_input_dimensions[1] if qwen_image.qwen_input_dimensions else None,
     )
     return response

@@ -190,6 +190,56 @@ class DetectorTests(unittest.IsolatedAsyncioTestCase):
         loader.assert_called_once()
 
 
+class PersonRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = patch.dict(os.environ, {'YOLO_MODEL_PATH': '/models/best.pt',
+                                          'YOLO_PERSON_MODEL_PATH': '/models/yolo11n.pt',
+                                          'YOLO_CONFIDENCE': '0.50', 'YOLO_DEVICE': 'cpu'})
+        self.env.start()
+        self.model = MagicMock()
+        self.model.predict.return_value = results()
+        self.person_model = MagicMock()
+        self.person_model.predict.return_value = results(box(0.8))
+        self.app = create_app(MagicMock(return_value=self.model), MagicMock(return_value=self.person_model))
+        self.lifecycle = self.app.router.lifespan_context(self.app)
+        await self.lifecycle.__aenter__()
+
+    async def asyncTearDown(self):
+        await self.lifecycle.__aexit__(None, None, None)
+        self.env.stop()
+
+    async def test_person_route_filters_to_coco_person_class(self):
+        status, data = await asgi_request(self.app, 'POST', '/detect-person', image_bytes(), 'image/jpeg')
+        self.assertEqual(status, 200)
+        self.assertEqual(data['detection_count'], 1)
+        self.assertEqual(self.person_model.predict.call_args.kwargs['classes'], [0])
+        self.assertEqual(self.model.predict.call_count, 0)
+
+    async def test_waste_route_does_not_filter_classes(self):
+        await asgi_request(self.app, 'POST', '/detect', image_bytes(), 'image/jpeg')
+        self.assertIsNone(self.model.predict.call_args.kwargs['classes'])
+        self.assertEqual(self.person_model.predict.call_count, 0)
+
+    async def test_person_route_rejects_bad_content_type(self):
+        status, _ = await asgi_request(self.app, 'POST', '/detect-person', image_bytes(), 'text/plain')
+        self.assertEqual(status, 415)
+
+
+class PersonRouteDisabledTests(unittest.IsolatedAsyncioTestCase):
+    async def test_person_route_unavailable_when_not_configured(self):
+        with patch.dict(os.environ, {'YOLO_MODEL_PATH': '/models/best.pt', 'YOLO_DEVICE': 'cpu'}, clear=True):
+            person_loader = MagicMock()
+            app = create_app(MagicMock(return_value=MagicMock()), person_loader)
+            lifecycle = app.router.lifespan_context(app)
+            await lifecycle.__aenter__()
+            try:
+                status, _ = await asgi_request(app, 'POST', '/detect-person', image_bytes(), 'image/jpeg')
+                self.assertEqual(status, 503)
+                person_loader.assert_not_called()
+            finally:
+                await lifecycle.__aexit__(None, None, None)
+
+
 class SettingsTests(unittest.TestCase):
     def test_defaults(self):
         with patch.dict(os.environ, {}, clear=True):

@@ -31,6 +31,12 @@ const PRESENCE_STABLE_MS = 150;
 const PRESENCE_FRAME_WIDTH = 64;
 const PRESENCE_FRAME_HEIGHT = 48;
 const ERROR_RESET_DELAY_MS = 2_500;
+// No-object frames (including a face or empty hand in view) reset faster.
+const NO_WASTE_RESET_DELAY_MS = 4_000;
+const NO_WASTE_TITLE = 'ไม่พบขยะ โปรดสแกนใหม่อีกครั้ง';
+const NO_WASTE_PLAYFUL_TEXT = 'กรุณาวางขยะเพียงหนึ่งชิ้นไว้กลางกรอบกล้อง';
+const NO_WASTE_MULTIPLE_TEXT = 'กรุณาวางขยะทีละหนึ่งชิ้นไว้กลางกรอบกล้อง';
+const NO_WASTE_PLAIN_TEXT = NO_WASTE_PLAYFUL_TEXT;
 
 function traceScanEvent(event, cycleId, details = {}) {
   if (process.env.NODE_ENV !== 'development') return;
@@ -556,7 +562,7 @@ export default function Page() {
     };
   }, []);
 
-  function showScanError(message, activeScan = null, resetDelay = ERROR_RESET_DELAY_MS) {
+  function showScanError(message, activeScan = null, resetDelay = ERROR_RESET_DELAY_MS, title = 'วิเคราะห์ไม่สำเร็จ') {
     if (activeScan && !isActiveScan(activeScan)) {
       updateScanDebugReason('capture blocked: error result belongs to an inactive scan');
       traceScanEvent('scan error handling blocked', activeScan.id, { reason: 'inactive_scan' });
@@ -568,7 +574,7 @@ export default function Page() {
     }
 
     transitionScanPhase(SCAN_PHASES.ERROR);
-    setStatus('วิเคราะห์ไม่สำเร็จ');
+    setStatus(title);
     setSubStatus(message);
     setCountdown(Math.ceil(resetDelay / 1000));
     scheduleAutoReset(resetDelay);
@@ -901,9 +907,14 @@ export default function Page() {
       }
       const normalizedResult = normalizeClassificationResponse(detectionResult);
       if (normalizedResult?.status === 'no_waste_detected' || normalizedResult?.no_waste_detected) {
+        // Playful line only when the person detector saw someone; other empty frames get plain text.
         showScanError(
-          normalizedResult.retry_message || 'ไม่พบวัตถุสำหรับคัดแยกในภาพ',
+          normalizedResult.classification_reason === 'multiple_in_scan_zone'
+            ? NO_WASTE_MULTIPLE_TEXT
+            : NO_WASTE_PLAIN_TEXT,
           activeScan,
+          NO_WASTE_RESET_DELAY_MS,
+          NO_WASTE_TITLE,
         );
         return;
       }

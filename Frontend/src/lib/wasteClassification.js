@@ -323,22 +323,22 @@ function readModelDetails(source) {
 
 function readPreparation(source, mapping, status, classificationStatus) {
   const raw = source?.preparation || source?.disposal?.preparation;
-  if (!raw || typeof raw !== 'object') return null;
 
   const base = {
     required: false,
-    reason: typeof raw.reason === 'string' ? raw.reason : 'unavailable',
-    version: typeof raw.version === 'string' ? raw.version : null,
-    signal: typeof raw.signal === 'string' ? raw.signal : 'has_food_scraps',
-    signal_value: raw.signal_value === true ? true : raw.signal_value === false ? false : null,
-    guidance_mode: typeof raw.guidance_mode === 'string'
+    reason: typeof raw?.reason === 'string' ? raw.reason : 'unavailable',
+    version: typeof raw?.version === 'string' ? raw.version : null,
+    signal: typeof raw?.signal === 'string' ? raw.signal : 'has_food_scraps',
+    signal_value: raw?.signal_value === true ? true : raw?.signal_value === false ? false : null,
+    guidance_mode: typeof raw?.guidance_mode === 'string'
       ? raw.guidance_mode
       : 'combined_food_liquid_contamination',
     shared_disposal_destination: null,
     container_disposal: null,
     steps: [],
-    limitation_th: typeof raw.limitation_th === 'string' ? raw.limitation_th : null,
+    limitation_th: typeof raw?.limitation_th === 'string' ? raw.limitation_th : null,
   };
+  if (!raw || typeof raw !== 'object') return base;
 
   // Preparation is valid only for a confirmed backend destination. In
   // particular, an unknown/fallback or missing mapping must never be turned
@@ -489,7 +489,17 @@ function buildNormalizedResult({
     },
     valid_prediction: validPrediction,
     retry_message: typeof source?.retry_message === 'string' ? source.retry_message : null,
+    classification_reason: typeof source?.classification_reason === 'string' ? source.classification_reason : null,
+    yolo_detection_status: source?.yolo_detection_status || null,
+    yolo_detection_count: typeof source?.yolo_detection_count === 'number' ? source.yolo_detection_count : null,
+    yolo_selected_confidence: typeof source?.yolo_selected_confidence === 'number' ? source.yolo_selected_confidence : null,
+    yolo_selected_box: Array.isArray(source?.yolo_selected_box) ? source.yolo_selected_box : null,
+    yolo_latency_ms: typeof source?.yolo_latency_ms === 'number' ? source.yolo_latency_ms : null,
+    qwen_latency_ms: typeof source?.qwen_latency_ms === 'number' ? source.qwen_latency_ms : null,
+    total_latency_ms: typeof source?.total_latency_ms === 'number' ? source.total_latency_ms : null,
+    qwen_input_source: source?.qwen_input_source || null,
     no_waste_detected: source?.no_waste_detected === true || status === 'no_waste_detected',
+    person_detected: source?.person_detected === true,
     topK: Array.isArray(source?.topK) ? source.topK : [],
     model,
     classification: getClassificationPresentation(wasteType),

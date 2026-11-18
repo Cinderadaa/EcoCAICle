@@ -1,14 +1,12 @@
 """Optional YOLO detector step in front of Qwen, reached over HTTP only.
 
 This module never imports Torch or Ultralytics. The detector runs as a separate
-service (see detector_service/) on 127.0.0.1. Every failure path returns the
-original image so Qwen always receives something classifiable.
+service (see detector_service/) on 127.0.0.1. The scan path is fail-closed:
+Qwen receives an image only after exactly one eligible central detection.
 
-Modes:
-- shadow (default): call the detector and log the outcome, but always send the
-  original image to Qwen.
-- crop: send a padded in-memory crop to Qwen only when exactly one detection is
-  eligible (confidence >= 0.50). Any other outcome sends the original image.
+The detector is always used in crop mode for production scans. Rejected and
+error results retain the original bytes only as an implementation detail; the
+caller must not send them to Qwen or persist them as scans.
 
 The stored original image is never touched here; callers keep the original bytes.
 """
@@ -23,6 +21,7 @@ import os
 import socket
 import urllib.error
 import urllib.request
+import dataclasses
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
@@ -34,34 +33,40 @@ DEFAULT_URL = "http://127.0.0.1:8002/detect"
 DEFAULT_PADDING = 0.10
 DEFAULT_TIMEOUT_SECONDS = 2.0
 ELIGIBLE_CONFIDENCE = 0.50
-MODES = ("shadow", "crop")
+MODES = ("crop",)
 DETECTOR_MIME_TYPES = ("image/jpeg", "image/png")
 MAX_RESPONSE_BYTES = 256 * 1024
 DEFAULT_DETECT_MAX_PIXELS = 12_000_000
 DETECTOR_HARD_MAX_PIXELS = 16_000_000  # detector_service rejects larger images with 413
-CROP_MIME_TYPE = "image/png"
+CROP_MIME_TYPE = "image/jpeg"
+# Normalized (x, y) ranges for a box CENTER to count as the central scan zone (inclusive).
+# Boxes whose center falls outside (e.g. keyboard at the frame's lower-left edge) never crop.
+DEFAULT_SCAN_ZONE = ((0.20, 0.80), (0.15, 0.85))
 
 Opener = Callable[[urllib.request.Request, float], object]
 
 
 @dataclass(frozen=True)
 class DetectorSettings:
-    enabled: bool = False
-    mode: str = "shadow"
+    enabled: bool = True
+    mode: str = "crop"
     url: str = DEFAULT_URL
     padding: float = DEFAULT_PADDING
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     detect_max_pixels: int = DEFAULT_DETECT_MAX_PIXELS
+    # Person-only COCO route on the detector service. Empty disables the check.
+    person_url: str = ""
+    scan_zone: tuple = DEFAULT_SCAN_ZONE
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "DetectorSettings":
         env = os.environ if environ is None else environ
-        enabled = str(env.get("YOLO_DETECTOR_ENABLED", "0")).strip().lower() in ("1", "true")
+        enabled = str(env.get("YOLO_DETECTOR_ENABLED", "1")).strip().lower() in ("1", "true")
 
-        mode = str(env.get("YOLO_DETECTOR_MODE", "shadow")).strip().lower()
+        mode = str(env.get("YOLO_DETECTOR_MODE", "crop")).strip().lower()
         if mode not in MODES:
-            LOGGER.warning("Unknown YOLO_DETECTOR_MODE; falling back to shadow")
-            mode = "shadow"
+            LOGGER.warning("Unknown YOLO_DETECTOR_MODE; falling back to crop")
+            mode = "crop"
 
         url = str(env.get("YOLO_DETECTOR_URL", DEFAULT_URL)).strip() or DEFAULT_URL
 
@@ -89,8 +94,10 @@ class DetectorSettings:
             else:
                 LOGGER.warning("YOLO_DETECT_MAX_PIXELS must be a positive integer; using default")
 
+        person_url = str(env.get("YOLO_PERSON_DETECTOR_URL", "")).strip()
+
         return cls(enabled=enabled, mode=mode, url=url, padding=padding,
-                   timeout_seconds=timeout, detect_max_pixels=max_pixels)
+                   timeout_seconds=timeout, detect_max_pixels=max_pixels, person_url=person_url)
 
 
 @dataclass(frozen=True)
@@ -104,8 +111,13 @@ class QwenImage:
     detection_count: Optional[int] = None
     confidence: Optional[float] = None
     crop_box: Optional[tuple] = None
-    # Every valid detection, mapped to original pixels, for the review overlay.
+    # Every valid detection, mapped to original pixels, for structured observability.
     detections: tuple = ()
+    yolo_latency_ms: Optional[float] = None
+    selected_box: Optional[tuple] = None
+    crop_dimensions: Optional[tuple] = None
+    qwen_input_dimensions: Optional[tuple] = None
+    qwen_input_source: Optional[str] = None
 
     @property
     def cropped(self) -> bool:
@@ -222,7 +234,12 @@ def _padded_box(box: tuple, width: int, height: int, padding: float) -> tuple:
     return (left, top, right, bottom)
 
 
-def _crop_png(image_bytes: bytes, width: int, height: int, box: tuple) -> bytes:
+MAX_QWEN_IMAGE_SIDE = 768
+QWEN_JPEG_QUALITY = 85
+
+
+def _crop_for_qwen(image_bytes: bytes, width: int, height: int, box: tuple) -> tuple[bytes, tuple, tuple]:
+    """Crop, downscale without upscaling, and JPEG-encode entirely in memory."""
     # Same decode convention as the detector: no EXIF transpose, RGB after load.
     with Image.open(io.BytesIO(image_bytes)) as source:
         source.load()
@@ -230,9 +247,20 @@ def _crop_png(image_bytes: bytes, width: int, height: int, box: tuple) -> bytes:
             raise DetectorError("size_mismatch")
         with source.convert("RGB") as rgb:
             cropped = rgb.crop(box)
+            crop_dimensions = cropped.size
+            longest_side = max(cropped.size)
+            if longest_side > MAX_QWEN_IMAGE_SIDE:
+                scale = MAX_QWEN_IMAGE_SIDE / longest_side
+                resized = cropped.resize(
+                    (max(1, round(cropped.width * scale)), max(1, round(cropped.height * scale))),
+                    Image.LANCZOS,
+                )
+            else:
+                resized = cropped
+            qwen_dimensions = resized.size
             buffer = io.BytesIO()
-            cropped.save(buffer, format="PNG")
-            return buffer.getvalue()
+            resized.save(buffer, format="JPEG", quality=QWEN_JPEG_QUALITY)
+            return buffer.getvalue(), crop_dimensions, qwen_dimensions
 
 
 def _scaled_dims(width: int, height: int, max_pixels: int) -> tuple:
@@ -261,6 +289,34 @@ def _detection_input(image_bytes: bytes, mime_type: str, max_pixels: int) -> tup
     return buffer.getvalue(), "image/jpeg", width, height, det_width, det_height
 
 
+def detect_person(image_bytes: bytes, mime_type: str, settings: DetectorSettings, *,
+                  request_id: str = "unknown", opener: Optional[Opener] = None) -> Optional[bool]:
+    """Return True/False when the person detector answered, None when disabled or failed.
+
+    Called only after Qwen reports no object, so it never changes the bin decision.
+    Never raises.
+    """
+    if not settings.person_url or mime_type not in DETECTOR_MIME_TYPES:
+        return None
+    try:
+        detect_bytes, detect_mime, width, height, det_width, det_height = _detection_input(
+            image_bytes, mime_type, settings.detect_max_pixels)
+        person_settings = dataclasses.replace(settings, enabled=True, url=settings.person_url)
+        payload = _post_for_detections(detect_bytes, detect_mime, person_settings, opener or _default_opener)
+        detections = _validated_detections(payload)
+        if payload["image_width"] != det_width or payload["image_height"] != det_height:
+            raise DetectorError("size_mismatch")
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, DetectorError) else type(exc).__name__
+        LOGGER.warning("Person detector unavailable request_id=%s reason=%s", request_id, reason)
+        return None
+
+    person_detected = any(d["confidence"] >= ELIGIBLE_CONFIDENCE for d in detections)
+    LOGGER.info("Person detector request_id=%s person_detected=%s detection_count=%s",
+                request_id, person_detected, len(detections))
+    return person_detected
+
+
 def _original(image_bytes: bytes, mime_type: str, status: str, reason: str, **details) -> QwenImage:
     return QwenImage(image_bytes=image_bytes, mime_type=mime_type, status=status, reason=reason, **details)
 
@@ -273,16 +329,17 @@ def prepare_qwen_image(
     request_id: str = "unknown",
     opener: Optional[Opener] = None,
 ) -> QwenImage:
-    """Return the image to send to Qwen. Never raises; failures fall back to the original."""
+    """Run the mandatory detector gate and prepare the only permitted Qwen input."""
     settings = settings or DetectorSettings.from_env()
     if not settings.enabled:
-        return _original(image_bytes, mime_type, "disabled", "detector_disabled")
+        return _original(image_bytes, mime_type, "detector_error", "detector_disabled")
 
     try:
-        result = _detect_and_decide(image_bytes, mime_type, settings, opener or _default_opener)
-    except Exception as exc:  # Defensive: the request must still reach Qwen.
+        result = _detect_and_decide(image_bytes, mime_type, settings, opener or _default_opener,
+                                    request_id=request_id)
+    except Exception as exc:  # Defensive: never bypass the detector on an unexpected failure.
         LOGGER.warning("YOLO detector step failed request_id=%s error_type=%s", request_id, type(exc).__name__)
-        result = _original(image_bytes, mime_type, "fallback", "unexpected_error")
+        result = _original(image_bytes, mime_type, "detector_error", "detector_error")
 
     LOGGER.info(
         "YOLO detector request_id=%s mode=%s status=%s reason=%s detection_count=%s confidence=%s crop_box=%s",
@@ -292,29 +349,47 @@ def prepare_qwen_image(
     return result
 
 
+def _elapsed_ms(started_at: float) -> float:
+    return round(max(0.0, (__import__('time').perf_counter() - started_at) * 1000), 3)
+
+
 def _round_or_none(value: Optional[float]) -> Optional[float]:
     return None if value is None else round(value, 4)
 
 
+def _center_in_scan_zone(box: tuple, width: int, height: int, zone: tuple) -> bool:
+    """True when the box center, normalized to the original image, lies inside the zone (inclusive)."""
+    x1, y1, x2, y2 = box
+    center_x = ((x1 + x2) / 2) / width
+    center_y = ((y1 + y2) / 2) / height
+    (x_low, x_high), (y_low, y_high) = zone
+    return x_low <= center_x <= x_high and y_low <= center_y <= y_high
+
+
 def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSettings,
-                       opener: Opener) -> QwenImage:
+                       opener: Opener, *, request_id: str = "unknown") -> QwenImage:
+    detector_started_at = __import__('time').perf_counter()
     if mime_type not in DETECTOR_MIME_TYPES:
         # The detector accepts only JPEG and PNG; WebP and other types go to Qwen unchanged.
-        return _original(image_bytes, mime_type, "fallback", "unsupported_mime_type")
+        return _original(image_bytes, mime_type, "detector_error", "unsupported_mime_type",
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
 
     try:
         detect_bytes, detect_mime, width, height, det_width, det_height = _detection_input(
             image_bytes, mime_type, settings.detect_max_pixels)
     except Exception:
-        return _original(image_bytes, mime_type, "fallback", "unreadable_image")
+        return _original(image_bytes, mime_type, "detector_error", "unreadable_image",
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
 
     try:
         payload = _post_for_detections(detect_bytes, detect_mime, settings, opener)
         detections = _validated_detections(payload)
     except DetectorError as exc:
-        return _original(image_bytes, mime_type, "fallback", exc.reason)
+        return _original(image_bytes, mime_type, "detector_error", exc.reason,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
     if payload["image_width"] != det_width or payload["image_height"] != det_height:
-        return _original(image_bytes, mime_type, "fallback", "size_mismatch")
+        return _original(image_bytes, mime_type, "detector_error", "size_mismatch",
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
 
     scale_x = width / det_width
     scale_y = height / det_height
@@ -328,36 +403,44 @@ def _detect_and_decide(image_bytes: bytes, mime_type: str, settings: DetectorSet
 
     count = len(detections)
     if count == 0:
-        return _original(image_bytes, mime_type, "fallback", "zero_detections", detection_count=0, detections=mapped)
-    if count > 1:
-        return _original(image_bytes, mime_type, "fallback", "multiple_detections", detection_count=count,
-                         detections=mapped)
+        return _original(image_bytes, mime_type, "rejected", "zero_detections", detection_count=0, detections=mapped,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
 
-    detection = detections[0]
+    # Only boxes whose center is in the central scan zone can be eligible for a crop.
+    central = [d for d in mapped if _center_in_scan_zone(d["box_xyxy"], width, height, settings.scan_zone)]
+    eligible = [d for d in central if d["confidence"] >= ELIGIBLE_CONFIDENCE]
+    best_confidence = max(d["confidence"] for d in mapped)
+    if len(eligible) > 1:
+        return _original(image_bytes, mime_type, "rejected", "multiple_in_scan_zone",
+                         detection_count=count, confidence=best_confidence, detections=mapped,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
+    if not eligible:
+        reason = "ineligible_detection" if central else "outside_scan_zone"
+        return _original(image_bytes, mime_type, "rejected", reason,
+                         detection_count=count, confidence=best_confidence, detections=mapped,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at))
+
+    detection = eligible[0]
     confidence = detection["confidence"]
-    if confidence < ELIGIBLE_CONFIDENCE:
-        return _original(image_bytes, mime_type, "fallback", "ineligible_detection",
-                         detection_count=1, confidence=confidence, detections=mapped)
-
-    if settings.mode == "shadow":
-        return _original(image_bytes, mime_type, "shadow", "shadow_mode",
-                         detection_count=1, confidence=confidence, detections=mapped)
 
     # Map detector-space box back to original pixels before padding and cropping.
-    x1, y1, x2, y2 = detection["box_xyxy"]
-    original_box = (x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y)
+    original_box = detection["box_xyxy"]
     box = _padded_box(original_box, width, height, settings.padding)
     try:
-        crop = _crop_png(image_bytes, width, height, box)
+        crop, crop_dimensions, qwen_input_dimensions = _crop_for_qwen(image_bytes, width, height, box)
     except DetectorError as exc:
-        return _original(image_bytes, mime_type, "fallback", exc.reason,
-                         detection_count=1, confidence=confidence, detections=mapped)
+        return _original(image_bytes, mime_type, "detector_error", exc.reason,
+                         detection_count=count, confidence=confidence, detections=mapped,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at), selected_box=original_box)
     except Exception:
-        return _original(image_bytes, mime_type, "fallback", "crop_error",
-                         detection_count=1, confidence=confidence, detections=mapped)
+        return _original(image_bytes, mime_type, "detector_error", "crop_error",
+                         detection_count=count, confidence=confidence, detections=mapped,
+                         yolo_latency_ms=_elapsed_ms(detector_started_at), selected_box=original_box)
 
     return QwenImage(image_bytes=crop, mime_type=CROP_MIME_TYPE, status="crop", reason="single_eligible_detection",
-                     detection_count=1, confidence=confidence, crop_box=box, detections=mapped)
+                     detection_count=count, confidence=confidence, crop_box=box, selected_box=original_box,
+                     crop_dimensions=crop_dimensions, qwen_input_dimensions=qwen_input_dimensions, detections=mapped,
+                     yolo_latency_ms=_elapsed_ms(detector_started_at), qwen_input_source="yolo_crop_resized")
 
 
 def render_boxed_jpeg(image_bytes: bytes, detections, crop_box=None) -> bytes:

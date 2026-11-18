@@ -46,6 +46,22 @@ class NoWasteCaptureRegressionTest(unittest.TestCase):
         self.assertIsNone(result["mappedBin"])
         self.assertTrue(all(candidate["waste_category"] == "unknown" for candidate in result["top_candidates"]))
 
+    def test_person_in_frame_keeps_no_bin_and_flags_person(self):
+        with patch.object(app, "_safe_inference_record"):
+            result = app._no_waste_response(
+                request_id="person-frame", stored_image=None,
+                timestamp="2026-11-17T00:00:00Z", request_started_at=1.0,
+                inference_started_at=1.1, image_save_status="saved",
+                storage_error_type=None, person_detected=True,
+            )
+
+        self.assertEqual(result["status"], "no_waste_detected")
+        self.assertTrue(result["person_detected"])
+        self.assertEqual(result["classification_reason"], "person_detected")
+        self.assertEqual(result["retry_message"], "ไม่พบวัตถุสำหรับคัดแยกในภาพ")
+        self.assertIsNone(result["bin_number"])
+        self.assertFalse(result["valid_prediction"])
+
     def test_legacy_no_waste_marker_does_not_override_visible_object(self):
         raw = json.dumps({
             "object_name_th": "เคสสีแดงรูปมะเขือเทศ",

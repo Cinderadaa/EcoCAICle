@@ -23,6 +23,8 @@ class Settings:
     model_path: str = '/models/best.pt'
     confidence: float = 0.50
     device: str = 'cpu'
+    # Optional COCO detector (class 0 = person). Empty disables the /detect-person route.
+    person_model_path: str = ''
 
     @classmethod
     def from_env(cls):
@@ -30,6 +32,7 @@ class Settings:
             model_path=os.getenv('YOLO_MODEL_PATH', '/models/best.pt'),
             confidence=float(os.getenv('YOLO_CONFIDENCE', '0.50')),
             device=os.getenv('YOLO_DEVICE', 'cpu'),
+            person_model_path=os.getenv('YOLO_PERSON_MODEL_PATH', '').strip(),
         )
         if not math.isfinite(settings.confidence) or not 0 <= settings.confidence <= 1:
             raise ValueError('YOLO_CONFIDENCE must be finite and between 0 and 1')
@@ -39,8 +42,16 @@ class Settings:
 
 
 def load_detector(settings):
+    return _load_weights(settings.model_path, settings.device)
+
+
+def load_person_detector(settings):
+    return _load_weights(settings.person_model_path, settings.device)
+
+
+def _load_weights(model_path, device):
     """Called once at startup, not per request. No download fallback."""
-    path = Path(settings.model_path)
+    path = Path(model_path)
     if not path.is_file():
         raise RuntimeError('Mounted detector weights are missing')
     with path.open('rb') as weights:
@@ -51,7 +62,7 @@ def load_detector(settings):
     detector = YOLO(str(path), task='detect')
     if detector.task != 'detect':
         raise RuntimeError('Weights must contain an object detector')
-    detector.to(settings.device)
+    detector.to(device)
     return detector
 
 
@@ -110,18 +121,23 @@ def detection_metadata(results, width, height):
     }
 
 
-def create_app(model_loader=load_detector):
+def create_app(model_loader=load_detector, person_loader=load_person_detector):
     @asynccontextmanager
     async def lifespan(app):
         app.state.settings = Settings.from_env()
         app.state.model = await run_in_threadpool(model_loader, app.state.settings)
         app.state.model_lock = threading.Lock()
+        app.state.person_model = None
+        if app.state.settings.person_model_path:
+            app.state.person_model = await run_in_threadpool(person_loader, app.state.settings)
+        app.state.person_lock = threading.Lock()
         # Bound concurrent request decoding and avoid an unbounded inference queue.
         app.state.request_slots = asyncio.Semaphore(2)
         try:
             yield
         finally:
             app.state.model = None
+            app.state.person_model = None
 
     application = FastAPI(title='YOLO detector metadata service', lifespan=lifespan)
 
@@ -135,6 +151,18 @@ def create_app(model_loader=load_detector):
     async def detect(request: Request):
         if getattr(application.state, 'model', None) is None:
             raise HTTPException(503, 'Detector not ready')
+        return await _detect_request(request, application.state.model, application.state.model_lock, None)
+
+    @application.post('/detect-person')
+    async def detect_person(request: Request):
+        # Used only on the backend's no-object path: reports whether a person is in the frame.
+        if getattr(application.state, 'person_model', None) is None:
+            raise HTTPException(503, 'Person detector not ready')
+        return await _detect_request(
+            request, application.state.person_model, application.state.person_lock, [0],
+        )
+
+    async def _detect_request(request, model, lock, classes):
         content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
         if content_type not in ('image/jpeg', 'image/png'):
             raise HTTPException(415, 'Content-Type must be image/jpeg or image/png')
@@ -159,12 +187,13 @@ def create_app(model_loader=load_detector):
             image = await run_in_threadpool(decode_image, bytes(body), content_type)
             try:
                 def infer():
-                    with application.state.model_lock:
-                        results = application.state.model.predict(
+                    with lock:
+                        results = model.predict(
                             source=image, conf=application.state.settings.confidence,
                             device=application.state.settings.device, imgsz=640,
                             save=False, save_txt=False, save_crop=False, save_conf=False,
                             show=False, verbose=False, stream=False, augment=False,
+                            classes=classes,
                         )
                         return detection_metadata(results, image.width, image.height)
                 return await run_in_threadpool(infer)

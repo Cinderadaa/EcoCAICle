@@ -16,6 +16,12 @@ test('valid Thai title and confirmed canonical mappedBin are preserved', () => {
   assert.deepEqual(getAuthoritativeBin(normalized), { number: 4, category: 'กระดาษ', fallback: false });
 });
 
+test('person_detected flag survives normalization for the kiosk face message', () => {
+  const base = { status: 'no_waste_detected', classification_status: 'invalid_capture', no_waste_detected: true, valid_prediction: false };
+  assert.equal(normalizeClassificationResponse({ ...base, person_detected: true }).person_detected, true);
+  assert.equal(normalizeClassificationResponse({ ...base }).person_detected, false);
+});
+
 test('face-only no-waste capture is an invalid retry with no bin fallback', () => {
   const normalized = normalizeClassificationResponse({
     request_id: 'd1e35391-399f-4edc-9130-bbe3c3108938',
