@@ -9,6 +9,12 @@ services:
     env_file:
       - path: ./.env.local
         required: true
+    environment:
+      ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
+      ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
+    volumes:
+      - sqlite_data:/var/lib/ecoaicle/sqlite
+      - phase4_storage:/var/lib/ecoaicle/phase4
     healthcheck:
       test:
         - CMD
@@ -19,3 +25,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+volumes:
+  sqlite_data:
+  phase4_storage:

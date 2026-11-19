@@ -9,6 +9,7 @@ changing the classification result.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -59,6 +60,10 @@ class StoredImage:
     image_path: str
     mime_type: str
     extension: str
+    byte_size: int = 0
+    sha256: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +263,8 @@ class InferenceStorage:
             image_path=image_id,
             mime_type=metadata.mime_type,
             extension=metadata.extension,
+            byte_size=len(image_bytes),
+            sha256=hashlib.sha256(image_bytes).hexdigest(),
         )
 
     @staticmethod

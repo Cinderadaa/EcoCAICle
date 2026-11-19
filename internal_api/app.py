@@ -26,7 +26,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 try:  # Supports both Docker's working directory and package-style imports.
+    from .database import initialize_database, persist_scan_record, seed_reference_data
     from .mapping_config import (
+        DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
         configured_object_name_override,
@@ -57,7 +59,9 @@ try:  # Supports both Docker's working directory and package-style imports.
     from .historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
     from .inference_storage import REQUEST_ID_PATTERN
 except ImportError:  # pragma: no cover - exercised when running app.py directly
+    from database import initialize_database, persist_scan_record, seed_reference_data
     from mapping_config import (
+        DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
         configured_object_name_override,
@@ -320,6 +324,7 @@ MAPPING_CONFIG = None
 MAPPING_SERVICE = None
 REVIEW_SERVICE = None
 SCAN_HISTORY_SERVICE = None
+SQLITE_READY = False
 
 
 def _default_storage() -> InferenceStorage:
@@ -340,7 +345,7 @@ except StorageConfigurationError as exc:
 
 @app.on_event("startup")
 async def load_mapping_foundation() -> None:
-    global MAPPING_CONFIG, MAPPING_SERVICE, PHASE4_STORAGE, REVIEW_SERVICE, SCAN_HISTORY_SERVICE
+    global MAPPING_CONFIG, MAPPING_SERVICE, PHASE4_STORAGE, REVIEW_SERVICE, SCAN_HISTORY_SERVICE, SQLITE_READY
     try:
         MAPPING_CONFIG = load_location_config(
             location_id=MAPPING_LOCATION_ID,
@@ -358,6 +363,21 @@ async def load_mapping_foundation() -> None:
         MAPPING_CONFIG.location_id,
         MAPPING_CONFIG.mapping_version,
     )
+    try:
+        initialize_database()
+        config_directory = Path(MAPPING_CONFIG_DIRECTORY or DEFAULT_CONFIG_DIRECTORY)
+        seed_reference_data(
+            MAPPING_CONFIG,
+            config_directory / f"{MAPPING_CONFIG.location_id}.json",
+        )
+        SQLITE_READY = True
+        LOGGER.info("SQLite reference data initialized")
+    except Exception as exc:
+        SQLITE_READY = False
+        LOGGER.warning(
+            "SQLite startup persistence unavailable error_type=%s",
+            type(exc).__name__,
+        )
     try:
         # Do not serve prediction traffic unless its configured storage root
         # is available. Each scan requires a persisted image and inference row.
@@ -1331,6 +1351,19 @@ def _safe_inference_record(
                 "request_id": request_id,
             },
         ) from exc
+
+    if SQLITE_READY:
+        try:
+            persist_scan_record(
+                record,
+                stored_image=stored_image,
+                model_provider=QWEN_PROVIDER,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "SQLite scan persistence failed error_type=%s",
+                type(exc).__name__,
+            )
 
 
 def _require_reviewer(request: Request) -> None:
