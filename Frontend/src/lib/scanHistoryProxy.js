@@ -6,55 +6,8 @@ export function scanHistoryError(error, message, status) {
   return NextResponse.json({ error, message }, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-function isLoopback(value) {
-  const host = String(value || '').replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '::1' || /^::ffff:127\./.test(host) || /^127\./.test(host);
-}
-
-function isLoopbackHost(value) {
-  const host = String(value || '').replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '::1' || /^::ffff:127\./.test(host) || /^127\./.test(host);
-}
-
-function isDevelopmentLoopbackRequest(request) {
-  try {
-    const requestUrl = new URL(request.url);
-    const rawHost = request.headers.get('host');
-    const hostUrl = rawHost ? new URL(`http://${rawHost}`) : requestUrl;
-    if (!isLoopbackHost(hostUrl.hostname)) return false;
-
-    const origin = request.headers.get('origin');
-    if (origin) {
-      const originUrl = new URL(origin);
-      if (!['http:', 'https:'].includes(originUrl.protocol)) return false;
-      if (!isLoopbackHost(originUrl.hostname) || originUrl.host !== hostUrl.host) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function scanHistoryRequestAllowed(request) {
-  if (process.env.ECOAICLE_SCAN_HISTORY_ENABLED !== '1') return false;
-  const clientIp = request.ip || '';
-  if (isLoopback(clientIp)) return true;
-  // Next 14 development requests can omit request.ip or report a bridge IP.
-  // Permit only a matching loopback Host/Origin there; production still requires
-  // a loopback socket IP or the explicit host allowlist.
-  if (process.env.NODE_ENV === 'development') {
-    const allowed = isDevelopmentLoopbackRequest(request);
-    if (allowed) {
-      console.info('[ScanHistoryProxy] development loopback request accepted', {
-        host: request.headers.get('host'),
-        requestIpPresent: Boolean(clientIp),
-      });
-      return true;
-    }
-  }
-  const allowed = (process.env.ECOAICLE_SCAN_HISTORY_ALLOWED_HOSTS || '')
-    .split(',').map((host) => host.trim()).filter(Boolean);
-  return allowed.includes(clientIp);
+export function scanHistoryRequestAllowed() {
+  return process.env.ECOAICLE_SCAN_HISTORY_ENABLED === '1';
 }
 
 export async function proxyScanHistory(request, suffix = '') {

@@ -78,6 +78,21 @@ MODEL_BASE_URL=http://127.0.0.1:8001
 The backend address is consumed only by server-side Next.js proxy routes; users
 open `http://localhost:3002`.
 
+### Scan History and Review access
+
+Scan History and Review are served through same-origin frontend API routes. The
+frontend proxies requests to the backend service name on the private Docker
+network; no browser allowlist or proxy secret is required.
+
+```text
+ECOAICLE_SCAN_HISTORY_ENABLED=1
+MODEL_BASE_URL=http://backend:8001
+ECOCAICLE_REVIEWER_TOKEN=<reviewer-token>
+```
+
+Do not set `ECOAICLE_SCAN_HISTORY_ALLOWED_HOSTS`; it is no longer required.
+Do not publish port 8001. Only the frontend's port 3002 is browser-facing.
+
 ### EcoAlCle service exposure model
 
 The kiosk's only browser-facing application port is **3002**. Browser code must

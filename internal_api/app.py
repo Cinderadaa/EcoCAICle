@@ -4,7 +4,6 @@ import asyncio
 import base64
 import io
 import hmac
-import ipaddress
 import json
 import logging
 import mimetypes
@@ -1367,11 +1366,8 @@ def _safe_inference_record(
 
 
 def _require_reviewer(request: Request) -> None:
-    """Require a configured local-only reviewer token for every review route."""
+    """Require the configured reviewer token for the internal web app."""
 
-    client_host = request.client.host if request.client else None
-    if client_host not in {"127.0.0.1", "::1", "localhost"}:
-        raise HTTPException(status_code=403, detail={"error": "local_only"})
     if not REVIEWER_TOKEN:
         raise HTTPException(
             status_code=503,
@@ -1484,20 +1480,6 @@ async def review_image(request: Request, image_id: str) -> Response:
 def _require_local_scan_history(request: Request) -> None:
     if os.environ.get("ECOAICLE_SCAN_HISTORY_ENABLED") != "1":
         raise HTTPException(status_code=404, detail={"error": "scan_history_unavailable"})
-    host = request.client.host if request.client else ""
-    allowed_hosts = {
-        value.strip()
-        for value in os.environ.get("ECOAICLE_SCAN_HISTORY_ALLOWED_HOSTS", "").split(",")
-        if value.strip()
-    }
-    local = False
-    try:
-        address = ipaddress.ip_address(host)
-        local = address.is_loopback or bool(address.ipv4_mapped and address.ipv4_mapped.is_loopback)
-    except ValueError:
-        local = host.lower() == "localhost"
-    if not local and host not in allowed_hosts:
-        raise HTTPException(status_code=403, detail={"error": "scan_history_local_only"})
 
 
 def _scan_history_service_or_error() -> ScanHistoryService:
