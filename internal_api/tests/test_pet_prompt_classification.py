@@ -80,6 +80,41 @@ class PetPromptClassificationTest(unittest.TestCase):
         self.assertTrue(image_path.read_bytes().startswith(b"\xff\xd8"))
         return fixture
 
+    def test_confirmed_glass_bottle_fixtures_classify_and_map_to_bin_5(self):
+        fixture_path = ROOT / "internal_api" / "tests" / "fixtures" / "glass_bottle_prompt_regression.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        for scan in fixture["scans"]:
+            with self.subTest(request_id=scan["request_id"]):
+                image_path = fixture_path.parent / f"{scan['request_id']}.jpg"
+                self.assertTrue(image_path.is_file())
+                self.assertTrue(image_path.read_bytes().startswith(b"\xff\xd8"))
+                parsed, decision = self.parse_and_map(classification_response(
+                    "ขวดแก้ว", "glass", "glass",
+                    condition=scan["visible_condition"], confidence=0.8,
+                    alternatives=({
+                        "object_name_th": "ขวดพลาสติก",
+                        "waste_category": "pet_bottle",
+                        "material_subtype": "pet_bottle",
+                        "confidence": 0.2,
+                    },),
+                ))
+                self.assertEqual(parsed[0:3:2], ("glass", "glass"))
+                self.assertEqual(decision.bin_number, 5)
+                if scan["visible_condition"] == "clean_dry":
+                    self.assertEqual(decision.mapping_reason, "clean_dry_recyclable_material")
+                else:
+                    self.assertEqual(decision.mapping_reason, "recyclable_after_preparation")
+
+    def test_prompt_contains_concise_pet_glass_visual_guidance(self):
+        for phrase in (
+            "transparency",
+            "thicker rigid reflective walls",
+            "neck/base geometry",
+            "plastic deformation",
+            "lower confidence and use unknown",
+        ):
+            self.assertIn(phrase, api.PROMPT)
+
     def test_reviewed_request_fixture_classifies_pet_beverage_bottle_to_bin_2(self):
         fixture = self.load_reviewed_beverage_bottle_fixture()
         expected = fixture["expected"]

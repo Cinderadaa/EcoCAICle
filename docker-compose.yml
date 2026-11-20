@@ -10,7 +10,9 @@ services:
       ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
       ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
     volumes:
+      # Preserve the existing image/JSONL storage mount.
       - backend_data:/var/lib/ecoaicle
+      - sqlite_data:/var/lib/ecoaicle/sqlite
     healthcheck:
       test:
         - CMD
@@ -47,3 +49,4 @@ services:
 
 volumes:
   backend_data:
+  sqlite_data:
