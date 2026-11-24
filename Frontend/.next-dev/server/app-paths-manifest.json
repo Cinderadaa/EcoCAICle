@@ -1,5 +1,0 @@
-{
-  "/page": "app/page.js",
-  "/scan-history/page": "app/scan-history/page.js",
-  "/api/scan-history/[requestId]/image/route": "app/api/scan-history/[requestId]/image/route.js"
-}

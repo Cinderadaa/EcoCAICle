@@ -4,3 +4,35 @@ __pycache__
 request.json
 batch_test.py
 README.md
+
+# Never send local env files, credentials, keys, or certificates to the build context.
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+**/*.pem
+**/*.key
+
+# Keep local datasets, test assets, repository metadata, and generated files out.
+.git/
+**/.git/
+dataset/
+**/dataset/
+tests/
+**/tests/
+scripts/
+**/scripts/
+experiments/
+**/experiments/
+*.log
+*.pt
+*.pth
+*.ckpt
+*.jpg
+*.jpeg
+*.png
+*.webp
+.DS_Store
+**/.DS_Store

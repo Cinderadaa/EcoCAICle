@@ -32,13 +32,25 @@ SCAN_METADATA_FIELDS = (
     "bin_name",
     "mapping_version",
     "classification_status",
+    "visible_object_detected",
+    "classification_reason",
+    "object_name_override_applied",
     "mapping_fallback",
     "mapping_reason",
+    "mapping_rule_name",
+    "confidence_threshold_used",
     "status",
     "model_identifier",
     "prompt_version",
     "inference_latency_ms",
+    "qwen_latency_ms",
     "total_latency_ms",
+    "qwen_input_source",
+    "qwen_input_width",
+    "qwen_input_height",
+    "qwen_input_source",
+    "qwen_input_width",
+    "qwen_input_height",
     "error_type",
     "storage_error_type",
 )
@@ -169,7 +181,7 @@ class ScanHistoryService:
             return None
         return target
 
-    def image_path(self, request_id: str) -> Path:
+    def image_path(self, request_id: str, kind: str = "original") -> Path:
         if not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
             raise ScanNotFoundError("The requested scan image is not available")
         for record in self._records():

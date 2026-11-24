@@ -1,0 +1,52 @@
+services:
+  backend:
+    build:
+      context: ./internal_api
+      dockerfile: Dockerfile
+    env_file:
+      - ./internal_api/.env
+    environment:
+      # The frontend reaches the API using the Docker service name.
+      ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
+      ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
+    volumes:
+      # Preserve the existing image/JSONL storage mount.
+      - backend_data:/var/lib/ecoaicle
+      - sqlite_data:/var/lib/ecoaicle/sqlite
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./Frontend
+      dockerfile: Dockerfile
+    env_file:
+      - ./Frontend/.env.local
+    environment:
+      NODE_ENV: production
+      MODEL_BASE_URL: http://backend:8001
+      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      ECOAICLE_SCAN_HISTORY_ENABLED: ${ECOAICLE_SCAN_HISTORY_ENABLED:-1}
+      NEXT_PUBLIC_USE_MOCK_CLASSIFICATION: ${NEXT_PUBLIC_USE_MOCK_CLASSIFICATION:-false}
+      ECOCAICLE_REVIEWER_TOKEN: ${ECOCAICLE_REVIEWER_TOKEN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3002:3002"
+    restart: unless-stopped
+
+volumes:
+  backend_data:
+  sqlite_data:

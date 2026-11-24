@@ -1,0 +1,22 @@
+{
+  "request_id": "09f5ffc8-9339-4d50-99d7-d7909ce1a0a2",
+  "image_path": "internal_api/tests/fixtures/09f5ffc8-9339-4d50-99d7-d7909ce1a0a2.jpg",
+  "reviewer_confirmed": true,
+  "label_source": "Reviewer confirmation supplied with the regression request; the local ground_truth.jsonl row is unreviewed.",
+  "expected": {
+    "object_name_th": "ขวดพลาสติกแข็งบรรจุเครื่องดื่ม",
+    "waste_category": "pet_bottle",
+    "material_subtype": "pet_bottle",
+    "visible_condition": "clean_dry",
+    "confidence": 0.7,
+    "bin_number": 2
+  },
+  "prior_model_output": {
+    "object_name_th": "ขวดพลาสติกแข็งบรรจุเครื่องดื่ม",
+    "waste_category": "plastic",
+    "material_subtype": "rigid_plastic",
+    "visible_condition": "clean_dry",
+    "confidence": 0.7,
+    "bin_number": 8
+  }
+}

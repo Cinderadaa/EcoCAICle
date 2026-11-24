@@ -7,7 +7,9 @@ export const dynamic = "force-dynamic";
 const MODEL_BASE_URL =
   process.env.MODEL_BASE_URL || "http://127.0.0.1:8001";
 const LOCATION_ID = process.env.ECOCAICLE_LOCATION_ID || "ICT-001";
-const PROXY_TIMEOUT_MS = 40_000;
+// Leave room for FastAPI's own 180-second upstream deadline to return its 504.
+const PROXY_TIMEOUT_MS = 185_000;
+const MAX_MULTIPART_BYTES = 11 * 1024 * 1024;
 
 function tracePrediction(event: string, cycleId: string, details: object = {}) {
   if (process.env.NODE_ENV !== "development") return;
@@ -47,7 +49,46 @@ export async function POST(req: Request) {
   });
 
   try {
-    const formData = await req.formData();
+    const contentLength = Number(req.headers.get("content-length"));
+    if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BYTES) {
+      return NextResponse.json(
+        { error: "upload_too_large", detail: "Image upload exceeds the 10 MiB limit." },
+        { status: 413 },
+      );
+    }
+
+    // Bound the streamed body before multipart parsing (Content-Length may be absent).
+    const reader = req.body?.getReader();
+    if (!reader) {
+      return NextResponse.json({ error: "missing_file", detail: "Multipart request body is required." }, { status: 400 });
+    }
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_MULTIPART_BYTES) {
+        await reader.cancel();
+        return NextResponse.json(
+          { error: "upload_too_large", detail: "Image upload exceeds the 10 MiB limit." },
+          { status: 413 },
+        );
+      }
+      chunks.push(value);
+    }
+    const body = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const boundedRequest = new Request(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body,
+    });
+    const formData = await boundedRequest.formData();
     const file = formData.get("file");
 
     if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") {
@@ -60,6 +101,13 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { error: "missing_file", detail: "Multipart field 'file' is required." },
         { status: 400 }
+      );
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: "upload_too_large", detail: "Image upload exceeds the 10 MiB limit." },
+        { status: 413 },
       );
     }
 

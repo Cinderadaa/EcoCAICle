@@ -1,9 +1,8 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server.js';
 
 export const dynamic = 'force-dynamic';
 
-const MODEL_BASE_URL = process.env.MODEL_BASE_URL || 'http://127.0.0.1:8001';
-const REVIEWER_TOKEN = process.env.ECOCAICLE_REVIEWER_TOKEN || '';
+const env = (name, fallback = '') => process.env[name] || fallback;
 
 function errorResponse(error, message, status) {
   return NextResponse.json(
@@ -38,21 +37,22 @@ export async function POST(request, context) {
 }
 
 async function proxyReviewRequest(request, context, method) {
-  if (!REVIEWER_TOKEN) {
+  const modelBaseUrl = env('MODEL_BASE_URL', 'http://127.0.0.1:8001');
+  const reviewerToken = env('ECOCAICLE_REVIEWER_TOKEN');
+  if (!reviewerToken) {
     return errorResponse('reviewer_not_configured', 'Reviewer access is not configured.', 503);
   }
-
   const segments = safePathSegments(context?.params?.path);
   if (!segments) {
     return errorResponse('invalid_review_path', 'Invalid reviewer API path.', 400);
   }
 
-  const upstream = new URL(`/review/${segments.map(encodeURIComponent).join('/')}`, MODEL_BASE_URL);
+  const upstream = new URL(`/review/${segments.map(encodeURIComponent).join('/')}`, modelBaseUrl);
   upstream.search = new URL(request.url).search;
 
   try {
     const headers = new Headers();
-    headers.set('X-Reviewer-Token', REVIEWER_TOKEN);
+    headers.set('X-Reviewer-Token', reviewerToken);
     if (method === 'POST') headers.set('Content-Type', 'application/json');
 
     const response = await fetch(upstream, {

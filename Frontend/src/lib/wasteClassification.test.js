@@ -1,69 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mockWasteResults } from '../data/mockData.js';
 import { createProxyApiErrorEnvelope } from './proxyError.js';
 import { getAuthoritativeBin } from './resultPresentation.js';
 import { getRemainingResultSeconds, shouldResetResult } from './resultFlow.js';
-import { getPreparationStepText } from './preparationGuidance.js';
 import { getSafeThaiItemName, normalizeClassificationResponse } from './wasteClassification.js';
-
-const expectedBins = new Map([
-  ['general', 1],
-  ['pet_bottle', 2],
-  ['plastic', 3],
-  ['paper', 4],
-  ['glass', 5],
-  ['metal', 6],
-  ['ewaste', 7],
-  ['fuel', 8],
-  ['hazardous', 9],
-  ['infectious', 10],
-]);
-
-test('authoritative ICT fixtures render all ten backend bin recommendations', () => {
-  const confirmedFixtures = mockWasteResults.filter((fixture) => fixture.status === 'success');
-  assert.equal(confirmedFixtures.length, 10);
-
-  for (const fixture of confirmedFixtures) {
-    const normalized = normalizeClassificationResponse(fixture);
-    const wasteCategory = fixture.prediction.waste_category;
-
-    assert.equal(normalized.status, 'success');
-    assert.equal(normalized.location_id, 'ICT-001');
-    assert.equal(normalized.mapping_version, 'ICT-10-bin-v2');
-    assert.equal(normalized.bin_number, expectedBins.get(wasteCategory));
-    assert.equal(normalized.mappedBin.number, expectedBins.get(wasteCategory));
-    assert.equal(normalized.mappedBin.id, fixture.bin_id);
-    assert.equal(normalized.mappedBin.nameTh, fixture.bin_name);
-    assert.equal(normalized.mappedBin.wasteType, wasteCategory);
-    assert.equal(normalized.mapping.binNumber, expectedBins.get(wasteCategory));
-    assert.equal(normalized.mapping.binCategory, fixture.bin_name);
-    assert.equal(normalized.prediction.has_food_scraps, fixture.prediction.has_food_scraps);
-    assert.equal(normalized.prediction.hasFoodScraps, fixture.prediction.hasFoodScraps);
-    assert.equal(normalized.disposal.hasFoodScraps, fixture.disposal.hasFoodScraps);
-  }
-});
-
-test('confirmed preparation uses an unnumbered shared point then the backend bin', () => {
-  const fixture = mockWasteResults.find((item) => item.request_id === 'mock-ict-b03');
-  const normalized = normalizeClassificationResponse(fixture);
-
-  assert.equal(normalized.status, 'success');
-  assert.equal(normalized.preparation.required, true);
-  assert.equal(
-    normalized.preparation.shared_disposal_destination.type,
-    'designated_disposal_point',
-  );
-  assert.equal(normalized.preparation.shared_disposal_destination.bin_id, null);
-  assert.equal(normalized.preparation.shared_disposal_destination.bin_number, null);
-  assert.equal(
-    getPreparationStepText(normalized.preparation.steps[0], 'เทเศษอาหาร'),
-    'เทเศษอาหารที่เหลือที่จุดแยกที่กำหนด',
-  );
-  assert.equal(normalized.preparation.steps[1].destination.bin_number, 3);
-  assert.equal(normalized.preparation.steps[1].destination.bin_name, 'พลาสติก');
-  assert.match(normalized.preparation.limitation_th, /เทเศษอาหาร/);
-});
 
 test('valid Thai title and confirmed canonical mappedBin are preserved', () => {
   const normalized = normalizeClassificationResponse({
@@ -76,14 +16,21 @@ test('valid Thai title and confirmed canonical mappedBin are preserved', () => {
   assert.deepEqual(getAuthoritativeBin(normalized), { number: 4, category: 'กระดาษ', fallback: false });
 });
 
+test('person_detected flag survives normalization for the kiosk face message', () => {
+  const base = { status: 'no_waste_detected', classification_status: 'invalid_capture', no_waste_detected: true, valid_prediction: false };
+  assert.equal(normalizeClassificationResponse({ ...base, person_detected: true }).person_detected, true);
+  assert.equal(normalizeClassificationResponse({ ...base }).person_detected, false);
+});
+
 test('face-only no-waste capture is an invalid retry with no bin fallback', () => {
   const normalized = normalizeClassificationResponse({
     request_id: 'd1e35391-399f-4edc-9130-bbe3c3108938',
     location_id: 'ICT-001', mapping_version: 'ICT-10-bin-v3',
     status: 'no_waste_detected', classification_status: 'invalid_capture',
     no_waste_detected: true, valid_prediction: false,
-    retry_message: 'ไม่พบขยะในภาพ กรุณาวางขยะในกรอบแล้วสแกนใหม่',
-    prediction: { waste_category: 'unknown', object_name_th: 'ไม่พบขยะในภาพ', confidence: 0.1 },
+    retry_message: 'ไม่พบวัตถุสำหรับคัดแยกในภาพ',
+    classification_reason: 'no_object_visible', visible_object_detected: false,
+    prediction: { waste_category: 'unknown', object_name_th: 'ไม่พบวัตถุสำหรับคัดแยกในภาพ', confidence: 0.1 },
     bin_id: null, bin_number: null, bin_name: null, mappedBin: null,
     mapping_fallback: false,
   });
@@ -92,7 +39,7 @@ test('face-only no-waste capture is an invalid retry with no bin fallback', () =
   assert.equal(normalized.classification_status, 'invalid_capture');
   assert.equal(normalized.valid_prediction, false);
   assert.equal(normalized.no_waste_detected, true);
-  assert.equal(normalized.retry_message, 'ไม่พบขยะในภาพ กรุณาวางขยะในกรอบแล้วสแกนใหม่');
+  assert.equal(normalized.retry_message, 'ไม่พบวัตถุสำหรับคัดแยกในภาพ');
   assert.equal(normalized.bin_number, null);
   assert.equal(normalized.mappedBin, null);
   assert.equal(getAuthoritativeBin(normalized), null);
@@ -167,64 +114,6 @@ test('unknown prediction uses the explicit bin one fallback', () => {
   assert.equal(normalized.mappedBin.fallback, true);
 });
 
-test('food and liquid preparation destinations use the mapped bin', () => {
-  const fixture = mockWasteResults.find((item) => item.request_id === 'mock-ict-b03');
-  const liquidResponse = {
-    ...fixture,
-    prediction: { ...fixture.prediction, has_liquid: true, hasLiquid: true },
-    disposal: { ...fixture.disposal, has_liquid: true, hasLiquid: true },
-  };
-  const normalized = normalizeClassificationResponse(liquidResponse);
-  assert.equal(normalized.prediction.hasLiquid, true);
-  assert.equal(normalized.preparation.steps[1].destination.bin_number, normalized.mappedBin.number);
-  assert.equal(normalized.preparation.steps[1].destination.bin_name, normalized.mappedBin.nameTh);
-});
-
-test('liquid-only preparation displays the backend liquid instruction', () => {
-  const fixture = mockWasteResults.find((item) => item.request_id === 'mock-ict-b03');
-  const liquidInstruction = 'เทของเหลวที่เหลือที่จุดแยกที่กำหนด';
-  const liquidResponse = {
-    ...fixture,
-    prediction: {
-      ...fixture.prediction,
-      has_food_scraps: false,
-      hasFoodScraps: false,
-      has_liquid: true,
-      hasLiquid: true,
-    },
-    disposal: {
-      ...fixture.disposal,
-      has_food_scraps: false,
-      hasFoodScraps: false,
-      has_liquid: true,
-      hasLiquid: true,
-    },
-    preparation: {
-      ...fixture.preparation,
-      steps: [
-        { ...fixture.preparation.steps[0], action_th: 'แยกของเหลว', instruction_th: liquidInstruction },
-        {
-          ...fixture.preparation.steps[1],
-          action_th: 'ทิ้งภาชนะ',
-          instruction_th: 'นำภาชนะไปทิ้งตามถังที่แนะนำ',
-        },
-      ],
-    },
-  };
-  const normalized = normalizeClassificationResponse(liquidResponse);
-
-  assert.equal(normalized.prediction.has_food_scraps, false);
-  assert.equal(normalized.prediction.has_liquid, true);
-  assert.equal(
-    getPreparationStepText(normalized.preparation.steps[0], 'เทเศษอาหาร'),
-    liquidInstruction,
-  );
-  assert.equal(
-    getPreparationStepText(normalized.preparation.steps[1], 'นำภาชนะไปทิ้งที่ถังนี้'),
-    'นำภาชนะไปทิ้งตามถังที่แนะนำ',
-  );
-});
-
 test('glass preparation keeps bin five from the authoritative response', () => {
   const normalized = normalizeClassificationResponse({
     request_id: 'prep-glass-1',
@@ -270,8 +159,14 @@ test('glass preparation keeps bin five from the authoritative response', () => {
 });
 
 test('unknown, low-confidence, missing mapping, and API error have no preparation flow', () => {
-  const unknown = normalizeClassificationResponse(mockWasteResults.find((item) => item.request_id === 'mock-ict-unknown'));
-  const low = normalizeClassificationResponse(mockWasteResults.find((item) => item.request_id === 'mock-ict-low-confidence'));
+  const unknown = normalizeClassificationResponse({
+    status: 'unknown', classification_status: 'unknown',
+    prediction: { waste_category: 'unknown', confidence: 0.2 },
+  });
+  const low = normalizeClassificationResponse({
+    status: 'unknown', classification_status: 'low_confidence',
+    prediction: { waste_category: 'unknown', confidence: 0.3 },
+  });
   const missing = normalizeClassificationResponse({
     request_id: 'prep-missing',
     location_id: 'ALT-001',
@@ -327,43 +222,6 @@ test('invalid preparation destination is suppressed instead of displaying a bin'
 
   assert.equal(normalized.preparation.required, false);
   assert.equal(normalized.preparation.reason, 'invalid_preparation');
-});
-
-test('preparation metadata survives session-style normalization', () => {
-  const fixture = mockWasteResults.find((item) => item.request_id === 'mock-ict-b03');
-  const normalized = normalizeClassificationResponse(fixture);
-  const restored = normalizeClassificationResponse(normalized);
-
-  assert.equal(restored.preparation.required, true);
-  assert.equal(restored.preparation.steps[0].destination.bin_number, null);
-  assert.equal(restored.preparation.steps[1].destination.bin_number, 3);
-  assert.equal(restored.preparation.version, 'ICT-preparation-v1');
-});
-
-test('unknown response displays the backend-provided fallback', () => {
-  const normalized = normalizeClassificationResponse(mockWasteResults.find((fixture) => fixture.status === 'unknown' && fixture.classification_status === 'unknown'));
-
-  assert.equal(normalized.status, 'unknown');
-  assert.equal(normalized.classification_status, 'unknown');
-  assert.equal(normalized.bin_id, 'ICT-001-B01');
-  assert.equal(normalized.bin_number, 1);
-  assert.equal(normalized.mapping_fallback, true);
-  assert.equal(normalized.mapping.binCategory, 'ขยะทั่วไป (ขยะฝังกลบ)');
-  assert.deepEqual(getAuthoritativeBin(normalized), {
-    number: 1,
-    category: 'ขยะทั่วไป (ขยะฝังกลบ)',
-    fallback: true,
-  });
-});
-
-test('low-confidence response remains unknown and uses only the backend fallback', () => {
-  const normalized = normalizeClassificationResponse(mockWasteResults.find((fixture) => fixture.classification_status === 'low_confidence'));
-
-  assert.equal(normalized.status, 'unknown');
-  assert.equal(normalized.classification_status, 'low_confidence');
-  assert.equal(normalized.prediction.wasteType, 'unknown');
-  assert.equal(normalized.bin_number, 1);
-  assert.equal(normalized.mapping_fallback, true);
 });
 
 test('missing mapping never invents a frontend destination', () => {

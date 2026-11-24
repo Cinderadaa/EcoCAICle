@@ -5,6 +5,31 @@ deploy, or change any running service.
 
 ## Verified local configuration
 
+### POC inference timeout exception
+
+The backend keeps `QWEN_PROVIDER=litellm` as its default and supports
+`QWEN_PROVIDER=ollama_native` as an opt-in route to `OLLAMA_BASE_URL`.
+`QWEN_MODEL=qwen3.8:27b` and `QWEN_TIMEOUT_SECONDS=60` are the image defaults.
+The LiteLLM request has no configured `max_tokens` cap; the native Ollama
+request uses `think=false`, JSON schema output, and `num_predict=300`. Model
+reasoning text is never used as classification data.
+
+The current local `internal_api/.env` overrides the LiteLLM timeout to 180
+seconds as a POC exception. Native Ollama requests and the golden comparison
+use a fixed 60-second timeout. The 180-second setting does not meet the kiosk
+or production response-time requirement and is not approval for production
+rollout.
+
+Set the backend runtime variables explicitly when enabling native Ollama;
+production remains on the LiteLLM default until the golden evaluation passes:
+
+```text
+QWEN_MODEL=qwen3.8:27b
+QWEN_PROVIDER=ollama_native
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+QWEN_TIMEOUT_SECONDS=60
+```
+
 The backend image uses `/app` as its working directory and copies `config`
 into `/app/config`. Therefore the runtime mapping file is:
 
@@ -52,6 +77,41 @@ MODEL_BASE_URL=http://127.0.0.1:8001
 
 The backend address is consumed only by server-side Next.js proxy routes; users
 open `http://localhost:3002`.
+
+### Scan History and Review access
+
+Scan History and Review are served through same-origin frontend API routes. The
+frontend proxies requests to the backend service name on the private Docker
+network; no browser allowlist or proxy secret is required.
+
+```text
+ECOAICLE_SCAN_HISTORY_ENABLED=1
+MODEL_BASE_URL=http://backend:8001
+ECOCAICLE_REVIEWER_TOKEN=<reviewer-token>
+```
+
+Do not set `ECOAICLE_SCAN_HISTORY_ALLOWED_HOSTS`; it is no longer required.
+Do not publish port 8001. Only the frontend's port 3002 is browser-facing.
+
+### EcoAlCle service exposure model
+
+The kiosk's only browser-facing application port is **3002**. Browser code must
+call same-origin Next.js routes (`/api/classify` and other `/api/...` routes);
+it must never call ports 8001 or 8002 directly.
+
+- FastAPI listens on `127.0.0.1:8001` for local deployments, or on an
+  un-published private Docker network when containerized. It is not a public
+  browser/API port.
+- YOLO is not part of the current inference deployment; the backend sends images directly to Qwen.
+  FastAPI calls it at `http://127.0.0.1:8002/detect`. A future detector
+  container must stay on a private network and must not publish its port to
+  `0.0.0.0`.
+- Do not change port bindings for existing LiteLLM, Ollama, proxy, n8n,
+  database, or other containers as part of EcoAlCle work.
+
+These are intended boundaries, not authorization to restart/redeploy services.
+Verify them read-only before deployment and report any deviation rather than
+changing a running binding in place.
 
 ## Staged deployment procedure
 
