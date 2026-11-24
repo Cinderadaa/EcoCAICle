@@ -105,13 +105,19 @@ class PetPromptClassificationTest(unittest.TestCase):
                 else:
                     self.assertEqual(decision.mapping_reason, "recyclable_after_preparation")
 
-    def test_prompt_contains_concise_pet_glass_visual_guidance(self):
+    def test_prompt_contains_material_first_bottle_decision_order(self):
+        material_order = api.PROMPT.index("Material-first decision order for bottles")
+        liquid_order = api.PROMPT.index("Only after setting waste_category/material_subtype")
+        self.assertLess(material_order, liquid_order)
         for phrase in (
             "transparency",
             "thicker rigid reflective walls",
-            "neck/base geometry",
+            "neck and base geometry",
             "plastic deformation",
             "lower confidence and use unknown",
+            "A bottle with liquid can still be glass; a dry bottle can still be PET",
+            "Never let has_liquid or visible_condition change the material classification",
+            "Do not use the presence, absence, color, or amount of water/liquid as evidence for PET or glass",
         ):
             self.assertIn(phrase, api.PROMPT)
 
