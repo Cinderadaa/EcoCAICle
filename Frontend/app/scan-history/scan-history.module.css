@@ -11,7 +11,7 @@
 .scrollArea, .scrollArea * { cursor: auto !important; }
 .scrollArea button, .scrollArea select, .scrollArea input[type='checkbox'] { cursor: pointer !important; }
 .scrollArea:focus-visible { outline: 2px solid #2756d4; outline-offset: -2px; }
-.page { min-height: 100vh; padding: 28px clamp(16px, 4vw, 48px) 56px; background: #f3f5f9; color: #18243a; font-family: Arial, sans-serif; }
+.page { min-height: 100vh; padding: 28px clamp(16px, 4vw, 48px) 56px; background: #f3f5f9; color: #18243a; font-family: 'Thonburi', sans-serif; }
 .header { max-width: 1400px; margin: 0 auto 22px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .header h1 { margin: 0; font-size: 30px; letter-spacing: -.02em; }
 .header p { margin: 6px 0 0; color: #637087; font-size: 14px; }

@@ -6,43 +6,6 @@
    User stands ~1m away, 10s interaction window
    ================================================ */
 
-/* ── Boon Rawd display family for the Welcome screen ── */
-@font-face {
-  font-family: 'Boon Rawd';
-  src: url('/fonts/boon-rawd/BoonRawd-Light.otf') format('opentype');
-  font-style: normal;
-  font-weight: 300;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Boon Rawd';
-  src: url('/fonts/boon-rawd/BoonRawd-Regular.otf') format('opentype');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Boon Rawd';
-  src: url('/fonts/boon-rawd/BoonRawd-Medium.otf') format('opentype');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Boon Rawd';
-  src: url('/fonts/boon-rawd/BoonRawd-Bold.otf') format('opentype');
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Boon Rawd';
-  src: url('/fonts/boon-rawd/BoonRawd-Black.otf') format('opentype');
-  font-style: normal;
-  font-weight: 900;
-  font-display: swap;
-}
-
 /* ── EcoCAICle CI Palette ── */
 :root {
   /* Primary blue from EcoCAICle logo */
