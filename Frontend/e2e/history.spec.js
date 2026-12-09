@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { scan } from './helpers.js';
+import { authenticateAdmin, scan } from './helpers.js';
+
+test.beforeEach(async ({ page }) => { await authenticateAdmin(page); });
 
 async function mockHistory(page, handler) {
   await page.route('**/api/scan-history**', (route) => handler(route, new URL(route.request().url())));

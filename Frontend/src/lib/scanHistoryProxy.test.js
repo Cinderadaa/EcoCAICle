@@ -5,10 +5,10 @@ import { proxyScanHistory } from './scanHistoryProxy.js';
 const request = (ip = '192.0.2.10') => ({
   ip,
   url: 'http://localhost:3002/api/scan-history?limit=1&offset=0',
-  headers: new Headers({ host: 'localhost:3002' }),
+  headers: new Headers({ host: 'localhost:3002', Cookie: `ecoaicle_session=${'c'.repeat(43)}` }),
 });
 
-test('Scan History proxy forwards the internal token and query to the configured backend', async () => {
+test('Scan History proxy forwards the administrator session and query to the backend', async () => {
   const originalFetch = globalThis.fetch;
   const original = {
     enabled: process.env.ECOAICLE_SCAN_HISTORY_ENABLED,
@@ -23,7 +23,8 @@ test('Scan History proxy forwards the internal token and query to the configured
     const response = await proxyScanHistory(request());
     assert.equal(response.status, 200);
     assert.equal(received.url, 'http://127.0.0.1:8001/scan-history?limit=1&offset=0');
-    assert.equal(received.options.headers, undefined);
+    assert.equal(received.options.headers.get('Cookie'), `ecoaicle_session=${'c'.repeat(43)}`);
+    assert.equal(received.options.headers.get('X-Reviewer-Token'), null);
   } finally {
     globalThis.fetch = originalFetch;
     for (const [key, value] of Object.entries({

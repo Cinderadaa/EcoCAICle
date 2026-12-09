@@ -1,3 +1,10 @@
+export async function authenticateAdmin(page) {
+  const session = process.env.ECOAICLE_E2E_SESSION;
+  if (!session) throw new Error('Use the isolated run_back_office_e2e.py runner to provision a test administrator session.');
+  await page.context().addCookies([{ name: 'ecoaicle_session', value: session,
+    url: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3002', httpOnly: true, sameSite: 'Strict' }]);
+}
+
 export const scan = {
   request_id: 'e2e-paper', timestamp: '2026-01-01T12:00:00Z',
   object_name_th: 'กล่องกระดาษ', waste_category: 'paper', confidence: 0.95,

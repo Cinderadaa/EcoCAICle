@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { adminRequest } from '@/lib/adminClient';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   buildReviewImageUrl,
@@ -24,17 +25,7 @@ const EMPTY_METRICS = {
   per_category: {},
 };
 
-function responseError(body, fallback) {
-  return body?.detail?.message || body?.message || body?.detail || fallback;
-}
-
-async function readJson(url, options) {
-  const response = await fetch(url, { cache: 'no-store', ...options });
-  let body = null;
-  try { body = await response.json(); } catch { /* handled below */ }
-  if (!response.ok) throw new Error(responseError(body, `Request failed (${response.status})`));
-  return body;
-}
+const readJson = adminRequest;
 
 function Field({ label, children }) {
   return <label className={styles.field}><span>{label}</span>{children}</label>;
@@ -77,8 +68,8 @@ export default function ReviewDashboard({ mode = 'queue' }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const stored = window.localStorage.getItem('ecocaicle.review.reviewer_id');
-    if (stored) setReviewerId(stored);
+    adminRequest('/api/auth/me').then((identity) => setReviewerId(identity.username))
+      .catch(() => setError('Session expired. Please log in again.'));
   }, []);
 
   const load = useCallback(async () => {
@@ -137,7 +128,6 @@ export default function ReviewDashboard({ mode = 'queue' }) {
       setError('กรุณาระบุรหัสผู้ตรวจสอบก่อนบันทึก');
       return;
     }
-    window.localStorage.setItem('ecocaicle.review.reviewer_id', cleanReviewerId);
     setSubmitting(true);
     setError('');
     try {
@@ -203,7 +193,7 @@ export default function ReviewDashboard({ mode = 'queue' }) {
           <Field label="Location"><input value={filters.location_id} onChange={(event) => updateFilter('location_id', event.target.value)} placeholder="ICT-001" /></Field>
           <Field label="From"><input type="date" value={filters.date_from} onChange={(event) => updateFilter('date_from', event.target.value)} /></Field>
           <Field label="To"><input type="date" value={filters.date_to} onChange={(event) => updateFilter('date_to', event.target.value)} /></Field>
-          <Field label="Reviewer ID"><input value={reviewerId} onChange={(event) => setReviewerId(event.target.value)} placeholder="reviewer.name" /></Field>
+          <Field label="Reviewer ID"><input value={reviewerId} readOnly aria-label="Authenticated reviewer" /></Field>
           <button className={`${styles.button} ${styles.secondary}`} type="button" onClick={load} disabled={loading}>Refresh</button>
         </div>
       </section>

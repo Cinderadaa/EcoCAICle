@@ -1,0 +1,25 @@
+{
+  "request_id": "e1fa2399-6bce-420a-9079-74e1c7f81bbd",
+  "fixture_kind": "reviewer-described medicine blister pack; source image unavailable in this checkout",
+  "visual_evidence": [
+    "Tylenol 500 product/brand text is visible",
+    "dosage text is visible",
+    "foil blister structure is visible",
+    "tablets remain in the pack"
+  ],
+  "expected": {
+    "object_name_th": "แผงยา Tylenol 500",
+    "waste_category": "hazardous",
+    "material_subtype": "medicine_blister_pack",
+    "medicine_remaining": "present",
+    "visible_condition": "clean_dry",
+    "bin_number": 9,
+    "mapping_reason": "medicine_blister_hazardous_precaution"
+  },
+  "prior_model_output": {
+    "waste_category": "plastic",
+    "material_subtype": "multilayer_packaging",
+    "visible_condition": "clean_dry",
+    "confidence": 0.85
+  }
+}

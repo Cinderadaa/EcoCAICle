@@ -1,10 +1,10 @@
 services:
   backend:
     build:
-      context: ./internal_api
+      context: ./Backend
       dockerfile: Dockerfile
     env_file:
-      - ./internal_api/.env
+      - ./Backend/.env
     environment:
       # The frontend reaches the API using the Docker service name.
       ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3

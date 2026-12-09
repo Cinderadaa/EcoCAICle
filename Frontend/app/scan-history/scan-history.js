@@ -157,6 +157,7 @@ export default function ScanHistory() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  const [previewUnavailable, setPreviewUnavailable] = useState(false);
   const loadScans = useCallback(async ({ append = false, offset = 0 } = {}) => {
     if (append) setLoadingMore(true);
     else {
@@ -176,6 +177,18 @@ export default function ScanHistory() {
       });
     }
     try {
+      // UI preview must not probe protected operational APIs using a mock identity.
+      const previewResponse = await fetch('/api/auth/ui-preview', { cache: 'no-store' });
+      const previewStatus = previewResponse.ok ? await previewResponse.json() : { enabled: false };
+      if (previewStatus.enabled) {
+        setPreviewUnavailable(true);
+        setError('');
+        setScans([]);
+        setTotal(0);
+        setPocSummary(null);
+        return;
+      }
+      setPreviewUnavailable(false);
       const response = await fetch(pocMode ? `/api/scan-history/poc?${query}` : `/api/scan-history?${query}`, { cache: 'no-store' });
       if (!response.ok) throw new Error(response.status === 404 ? 'เปิด Scan History ไม่ได้ ตรวจการตั้งค่า local/internal' : `โหลดรายการไม่สำเร็จ (${response.status})`);
       const payload = await response.json();
@@ -238,9 +251,10 @@ export default function ScanHistory() {
       {pocMode && <PocPanel summary={pocSummary} />}
 
       <div className={styles.count} aria-live="polite">{loading ? 'กำลังโหลดรายการสแกน…' : `${scans.length} รายการ จาก ${total} รายการที่ตรงกับตัวกรอง`}</div>
+      {previewUnavailable && <div className={styles.previewNotice} role="status"><strong>Development preview · Scan History is not connected</strong><br/>No operational API was requested. Sign in with an authorized administrator session in an authenticated environment to view real scan records.</div>}
       {error && <div className={styles.error} role="alert">{error}</div>}
       {loading && scans.length === 0 && <div className={styles.loading} role="status">กำลังอ่านข้อมูลจาก scan storage…</div>}
-      {!loading && !error && scans.length === 0 && <div className={styles.empty}>ยังไม่มีรายการสแกนที่ตรงกับตัวกรอง</div>}
+      {!loading && !error && !previewUnavailable && scans.length === 0 && <div className={styles.empty}>ยังไม่มีรายการสแกนที่ตรงกับตัวกรอง</div>}
 
       <div className={styles.list}>
         {scans.map((scan) => <button type="button" className={styles.row} key={scan.request_id} onClick={() => setSelected(scan)}>

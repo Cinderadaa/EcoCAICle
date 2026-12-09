@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server.js';
+import { sessionHeaders } from './adminProxy.js';
 
 const BASE_URL = process.env.MODEL_BASE_URL || 'http://127.0.0.1:8001';
 
@@ -25,7 +26,10 @@ export async function proxyScanHistory(request, suffix = '') {
   const upstream = new URL(`/scan-history${suffix}`, BASE_URL);
   upstream.search = new URL(request.url).search;
   try {
-    const response = await fetch(upstream, { cache: 'no-store' });
+    const response = await fetch(upstream, {
+      cache: 'no-store', headers: sessionHeaders(request), redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    });
     if (process.env.NODE_ENV === 'development' && response.status === 404) {
       console.warn('[ScanHistoryProxy] upstream returned 404', { path: upstream.pathname });
     }

@@ -116,6 +116,26 @@ body::before {
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* Back Office only: override kiosk cursor/viewport resets within the admin shell. */
+body:has(.admin-interactive) {
+  height: auto;
+  min-height: 100vh;
+  overflow: auto;
+  cursor: default !important;
+  user-select: text;
+}
+body:has(.admin-interactive) *,
+body:has(.admin-interactive) *::before,
+body:has(.admin-interactive) *::after {
+  cursor: default !important;
+}
+body:has(.admin-interactive) a,
+body:has(.admin-interactive) button,
+body:has(.admin-interactive) select,
+body:has(.admin-interactive) [role="button"] { cursor: pointer !important; }
+body:has(.admin-interactive) input,
+body:has(.admin-interactive) textarea { cursor: text !important; }
+
 /* ── Navbar ── */
 .navbar {
   position: fixed;

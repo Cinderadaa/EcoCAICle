@@ -1,0 +1,27 @@
+{
+  "label_source": "Latest human review for the displayed batch",
+  "expected_material": "glass",
+  "expected": {
+    "waste_category": "glass",
+    "material_subtype": "glass"
+  },
+  "scans": [
+    {"request_id":"e2ad82dd-6949-4943-8579-e1e7cae15337","timestamp":"2026-11-19T06:11:21.380944Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"f6a34622-c043-4f88-8a83-891e13376449","timestamp":"2026-11-19T06:11:44.684180Z","visible_condition":"clean_dry"},
+    {"request_id":"f8612c7b-6e98-4d23-b33a-f3537a73de6c","timestamp":"2026-11-19T06:12:09.823977Z","visible_condition":"clean_dry"},
+    {"request_id":"ef841316-e51a-4262-af89-99f570299cfc","timestamp":"2026-11-19T06:12:36.885075Z","visible_condition":"clean_dry"},
+    {"request_id":"7d8e671d-aa0e-4683-b148-32b750336086","timestamp":"2026-11-19T06:13:03.101945Z","visible_condition":"clean_dry"},
+    {"request_id":"c865b062-374e-40de-ac7e-a3fda577291a","timestamp":"2026-11-19T06:13:31.934231Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"9adbdc9b-60ca-46d7-89af-97f7bebe6571","timestamp":"2026-11-19T06:13:58.917290Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"fe5d7f56-1269-45d8-9df1-d4dea00566a8","timestamp":"2026-11-19T06:14:26.539612Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"cb1e3448-e22a-4216-97bb-5c49ded36bcb","timestamp":"2026-11-19T06:14:53.523543Z","visible_condition":"clean_dry"},
+    {"request_id":"6a3c9f4e-3b46-4bd7-bc2a-596e1179c1e3","timestamp":"2026-11-19T06:34:00.886182Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"695656d2-b115-4a50-a5a5-8f8c4fb949f4","timestamp":"2026-11-19T06:34:27.663494Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"317c0304-3964-428c-979b-a71daad42469","timestamp":"2026-11-19T06:34:52.815710Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"2b8859ea-f625-4810-bae1-6e832f78a3d9","timestamp":"2026-11-19T06:35:19.394204Z","visible_condition":"clean_dry"},
+    {"request_id":"a7e34400-47f8-4a1f-9554-6feeea6b82cf","timestamp":"2026-11-19T06:35:43.140706Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"787fcea0-79e6-4a15-9484-3aa6afd29295","timestamp":"2026-11-19T06:36:09.326885Z","visible_condition":"clean_dry"},
+    {"request_id":"16f71855-5c61-4a38-adb6-44be851071f6","timestamp":"2026-11-19T06:42:03.683045Z","visible_condition":"food_or_liquid_contaminated"},
+    {"request_id":"b57400d4-b1eb-4b57-aea5-2cbe6f5fec20","timestamp":"2026-11-19T06:42:31.940214Z","visible_condition":"food_or_liquid_contaminated"}
+  ]
+}

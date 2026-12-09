@@ -1,0 +1,67 @@
+name: ecoaicle_azure_poc
+
+services:
+  backend:
+    build:
+      context: ./internal_api
+      dockerfile: Dockerfile
+      secrets:
+        - local_ca
+    secrets:
+      - local_ca
+    environment:
+      SSL_CERT_FILE: /run/secrets/local_ca
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:?AZURE_OPENAI_ENDPOINT is required}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:?AZURE_OPENAI_API_KEY is required}
+      AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-2024-08-01-preview}
+      AZURE_OPENAI_DEPLOYMENT: ${AZURE_OPENAI_DEPLOYMENT:?AZURE_OPENAI_DEPLOYMENT is required}
+      ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
+      ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
+      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      ECOAICLE_SCAN_HISTORY_ENABLED: ${ECOAICLE_SCAN_HISTORY_ENABLED:-1}
+      ECOCAICLE_REVIEWER_TOKEN: ${ECOCAICLE_REVIEWER_TOKEN:-}
+    volumes:
+      - azure_poc_backend_data:/var/lib/ecoaicle
+      - azure_poc_sqlite_data:/var/lib/ecoaicle/sqlite
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../../Frontend/azure-poc
+      dockerfile: Dockerfile
+      secrets:
+        - local_ca
+    environment:
+      NODE_ENV: production
+      BACKEND_BASE_URL: http://backend:8001
+      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      ECOAICLE_SCAN_HISTORY_ENABLED: ${ECOAICLE_SCAN_HISTORY_ENABLED:-1}
+      ECOCAICLE_REVIEWER_TOKEN: ${ECOCAICLE_REVIEWER_TOKEN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3002:3002"
+    restart: unless-stopped
+
+secrets:
+  local_ca:
+    file: ${LOCAL_CA_PATH:?LOCAL_CA_PATH is required}
+
+volumes:
+  azure_poc_backend_data:
+    name: ecoaicle_azure_poc_backend_data
+  azure_poc_sqlite_data:
+    name: ecoaicle_azure_poc_sqlite_data

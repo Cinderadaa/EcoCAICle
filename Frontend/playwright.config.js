@@ -8,7 +8,8 @@ export default defineConfig({
   workers: 2,
   timeout: 30_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  outputDir: process.env.ECOAICLE_E2E_ARTIFACTS ? `${process.env.ECOAICLE_E2E_ARTIFACTS}/results` : './test-results',
+  reporter: [['list'], ['html', { open: 'never', outputFolder: process.env.ECOAICLE_E2E_ARTIFACTS ? `${process.env.ECOAICLE_E2E_ARTIFACTS}/report` : './playwright-report' }]],
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3002',
     trace: 'retain-on-failure',
