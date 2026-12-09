@@ -14,7 +14,7 @@ The LiteLLM request has no configured `max_tokens` cap; the native Ollama
 request uses `think=false`, JSON schema output, and `num_predict=300`. Model
 reasoning text is never used as classification data.
 
-The current local `internal_api/.env` overrides the LiteLLM timeout to 180
+The current local `Backend/.env` overrides the LiteLLM timeout to 180
 seconds as a POC exception. Native Ollama requests and the golden comparison
 use a fixed 60-second timeout. The 180-second setting does not meet the kiosk
 or production response-time requirement and is not approval for production
@@ -120,7 +120,7 @@ changing a running binding in place.
 2. Run the local validation commands:
 
    ```bash
-   PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s internal_api/tests -p 'test_*.py' -v
+   PYTHONPATH=Backend PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s Backend/internal_api/tests -p 'test_*.py' -v
    cd Frontend && npm test && npm run build
    ```
 
