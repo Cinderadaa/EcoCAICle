@@ -16,7 +16,7 @@ node {
     remote.host = (deployEnv == 'Production') ? '10.7.2.129' : '10.7.2.148'
     remote.allowAnyHosts = true
 
-    def frontendURL = (deployEnv == 'Production') ? 'ecoaicle.appclouddd.com' : 'ecoaicle-uat.appclouddd.com'
+    def frontendURL = (deployEnv == 'Production') ? 'ecocaicle.appclouddd.com' : 'ecoaicle-uat.appclouddd.com'
     def imagePrefix = (deployEnv == 'Production') ? 'eco3' : 'eco3-uat'
     def backendImageName = "${imagePrefix}.backend"
     def frontendImageName = "${imagePrefix}.frontend"
