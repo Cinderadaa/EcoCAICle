@@ -20,6 +20,22 @@ pipeline {
             steps {
                 checkout scm
                 script {
+                    echo "=== DEBUG branch detection ==="
+                    echo "params.PROTECTED_RELEASE_BRANCH = '${params.PROTECTED_RELEASE_BRANCH}'"
+                    echo "env.BRANCH_NAME   = '${env.BRANCH_NAME}'"
+                    echo "env.GIT_BRANCH    = '${env.GIT_BRANCH}'"
+                    echo "scmVars           = ${scmVars}"
+                    echo "job type          = ${currentBuild.rawBuild.parent.class.simpleName}"   // may need script approval; delete if it errors
+                    sh '''
+                    set -x
+                    git branch --show-current || true
+                    git rev-parse --abbrev-ref HEAD || true
+                    git rev-parse HEAD
+                    git branch -a
+                    git log -1 --oneline
+                    '''
+echo "normalized source  = '${normalizeBranch(env.BRANCH_NAME ?: scmVars.GIT_BRANCH ?: env.GIT_BRANCH)}'"
+echo "normalized release = '${normalizeBranch(params.PROTECTED_RELEASE_BRANCH)}'"
                     if (!params.RELEASE_REPOSITORY?.trim() || !params.IMAGE_REPOSITORY?.trim() || !params.PROTECTED_RELEASE_BRANCH?.trim() || !params.HARBOR_CREDENTIALS_ID?.trim()) {
                         error('GitLab repository, protected branch, Harbor namespace and Jenkins credential ID require corporate-owner verification.')
                     }
