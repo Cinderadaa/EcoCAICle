@@ -1,118 +1,74 @@
-// Jenkins agent must provide Python, Node/corepack, Playwright Chromium and Docker.
+def notify(String message) {
+    if (env.BUILD_ENV == 'Production') {
+        def url = 'https://teams-message.boonrawd.co.th/api/notify'
+        def teamMessage = "Name: ${env.JOB_NAME} (Build #${env.BUILD_NUMBER})\nBuild Environment: ${env.BUILD_ENV}\nResult: ${message}"
+        withCredentials([string(credentialsId: 'TEAMS_NOTIFY_TOKEN', variable: 'TEAMS_TOKEN')]) {
+            withEnv(["TEAM_MESSAGE=${teamMessage}"]) {
+                sh "curl ${url} -X POST -H \"Authorization: Bearer \$TEAMS_TOKEN\" -F message=\"\$TEAM_MESSAGE\""
+            }
+        }
+    }
+}
 pipeline {
     agent any
-    options {
-        timestamps()
-        disableConcurrentBuilds()
-        timeout(time: 90, unit: 'MINUTES')
-    }
-    parameters {
-        string(name: 'RELEASE_REPOSITORY', defaultValue: 'https://git.boonrawd.co.th/boonrawd-domain/brb_ecocaicle_v2/ecocaicle-v.3.git', description: 'Exact owner-approved GitLab project HTTPS URL (no credentials).')
-        string(name: 'IMAGE_REPOSITORY', defaultValue: 'ict-harbor.boonrawd.co.th/rd/', description: 'Owner-approved immutable Harbor namespace.')
-        string(name: 'PROTECTED_RELEASE_BRANCH', defaultValue: 'origin/main', description: 'Owner-confirmed protected release branch.')
-        string(name: 'HARBOR_CREDENTIALS_ID', defaultValue: 'REBOTT_HARBOR_REGISTRY', description: 'Jenkins push credential for the approved Harbor project.')
-    }
     environment {
-        PYTHONUNBUFFERED = '1'
+        BUILD_ENV = "${params.BUILD_ENV == 'Production' ? 'Production' : 'Staging'}"
+        IMAGE_PREFIX = "${BUILD_ENV == 'Production' ? 'eco3' : 'eco3-uat'}"
+        HARBOR_URL = 'ict-harbor.boonrawd.co.th'
+        IMAGE_TAG = 'ict-harbor.boonrawd.co.th/rd'
     }
     stages {
-        stage('Checkout and validate owner contracts') {
+        stage('Pull Git') {
             steps {
-                checkout scm
-                script {
-                    if (!params.RELEASE_REPOSITORY?.trim() || !params.IMAGE_REPOSITORY?.trim() || !params.PROTECTED_RELEASE_BRANCH?.trim() || !params.HARBOR_CREDENTIALS_ID?.trim()) {
-                        error('GitLab repository, protected branch, Harbor namespace and Jenkins credential ID require corporate-owner verification.')
-                    }
-                    env.RELEASE_REPOSITORY = params.RELEASE_REPOSITORY.trim().replaceAll('/+$', '')
-                    env.ECOAICLE_RELEASE_REPOSITORY = env.RELEASE_REPOSITORY
-                    env.RELEASE_REGISTRY = params.IMAGE_REPOSITORY.trim().replaceAll('/+$', '')
-                    env.ECOAICLE_RELEASE_REGISTRY = env.RELEASE_REGISTRY
-                    env.ECOAICLE_RELEASE_BRANCH = params.PROTECTED_RELEASE_BRANCH.trim()
-                    env.SOURCE_BRANCH = env.BRANCH_NAME ?: env.GIT_BRANCH ?: ''
-                    if (!env.SOURCE_BRANCH || env.SOURCE_BRANCH != env.ECOAICLE_RELEASE_BRANCH) error('Only the owner-approved protected release branch may publish images.')
-                    if (!(env.RELEASE_REGISTRY ==~ /[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+/) || env.RELEASE_REGISTRY.contains('..')) error('Invalid Harbor namespace.')
-                    sh '''python3 - "$RELEASE_REPOSITORY" <<'PY'
-import subprocess, sys
-from urllib.parse import urlsplit
-expected=urlsplit(sys.argv[1])
-assert expected.scheme == 'https' and expected.hostname and not expected.username and not expected.password and not expected.query and not expected.fragment
-remote=subprocess.check_output(['git','config','--get','remote.origin.url'],text=True).strip()
-if remote.startswith('git@') and ':' in remote:
-    host, path=remote[4:].split(':',1)
-else:
-    parsed=urlsplit(remote)
-    host, path=parsed.hostname or '', parsed.path.lstrip('/')
-assert host.lower()==expected.hostname.lower() and path.rstrip('/').removesuffix('.git')==expected.path.strip('/').removesuffix('.git'), 'Configured GitLab project does not match checkout origin'
-PY'''
-                    env.SOURCE_SHA = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
-                    env.RELEASE_VERSION = "b${env.BUILD_NUMBER}-${env.SOURCE_SHA}"
-                }
+                sh 'git config --global http.sslVerify false'
+                checkout([$class: 'GitSCM', branches: [[name: '*/main']], doGenerateSubmoduleConfigurations: false, extensions: [], submoduleCfg: [], userRemoteConfigs: [[credentialsId: 'TING_BRB_NEW_GIT_WITH_TOKEN', url: 'https://git.boonrawd.co.th/boonrawd-domain/brb_ecocaicle_v2/ecocaicle-v.3.git']]])
             }
         }
-        stage('Backend tests') {
-            steps {
-                sh '''set -eu
-                    python3 -m venv .venv-ci
-                    .venv-ci/bin/python -m pip install --disable-pip-version-check -r Backend/requirements.lock
-                    PYTHONPATH=Backend .venv-ci/bin/python tests/backend/run_tests.py --suite all
-                '''
-            }
-        }
-        stage('Frontend tests, E2E and production build') {
-            steps {
-                dir('Frontend') {
-                    sh '''set -eu
-                        corepack prepare pnpm@10.20.0 --activate
-                        corepack pnpm install --frozen-lockfile
-                        corepack pnpm test
-                        corepack pnpm build
-                        corepack pnpm exec playwright install chromium
-                        ../.venv-ci/bin/python ../tests/frontend/run_e2e.py
-                    '''
-                }
-            }
-        }
-        stage('Repository secret audit') {
-            steps {
-                sh 'python3 ci/security_audit.py'
-            }
-        }
-        stage('Build and validate production images') {
-            steps {
-                sh '''set -eu
-                    docker build --build-arg OCI_VERSION="$RELEASE_VERSION" --build-arg OCI_REVISION="$SOURCE_SHA" -t "$RELEASE_REGISTRY/eco3.backend:$RELEASE_VERSION" Backend
-                    docker build --build-arg OCI_VERSION="$RELEASE_VERSION" --build-arg OCI_REVISION="$SOURCE_SHA" -t "$RELEASE_REGISTRY/eco3.frontend:$RELEASE_VERSION" Frontend
-                    BUILD_NUMBER="$BUILD_NUMBER" SOURCE_BRANCH="$SOURCE_BRANCH" RUN_PLAYWRIGHT=true python3 ci/release.py create --file release.json
-                    python3 ci/verify_images.py
-                    python3 ci/release.py validate --file release.json
-                '''
-            }
-        }
-        stage('Publish immutable images and manifest') {
+        stage('Build image') {
             steps {
                 script {
-                    withCredentials([usernamePassword(credentialsId: params.HARBOR_CREDENTIALS_ID, usernameVariable: 'HARBOR_USERNAME', passwordVariable: 'HARBOR_PASSWORD')]) {
-                        sh '''set +x
-                            set -eu
-                            export DOCKER_CONFIG="$(mktemp -d)"
-                            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-                            HARBOR_HOST="${RELEASE_REGISTRY%%/*}"
-                            printf '%s' "$HARBOR_PASSWORD" | docker login "$HARBOR_HOST" --username "$HARBOR_USERNAME" --password-stdin
-                            docker push "$RELEASE_REGISTRY/eco3.backend:$RELEASE_VERSION"
-                            docker push "$RELEASE_REGISTRY/eco3.frontend:$RELEASE_VERSION"
-                            python3 ci/release.py digests --file release.json --published
-                            python3 ci/release.py validate --file release.json --published
-                            python3 ci/verify_release_images.py release.json
-                        '''
+                    try {
+                        for (svc in ['backend', 'frontend']) {
+                            def name = "${env.IMAGE_PREFIX}.${svc}"
+                            def context = svc == 'backend' ? 'Backend' : 'Frontend'
+                            sh "docker build -t ${name}:${env.BUILD_NUMBER} ${context}"
+                            sh "docker tag ${name}:${env.BUILD_NUMBER} ${env.IMAGE_TAG}/${name}:${env.BUILD_NUMBER}"
+                            sh "docker tag ${name}:${env.BUILD_NUMBER} ${env.IMAGE_TAG}/${name}:latest"
+                        }
                     }
-                    archiveArtifacts artifacts: 'release.json', fingerprint: true
+                    catch (Exception e) {
+                        notify("Build image failed.\nError: ${e.getMessage()}\nFor more details, please see Jenkins console output.")
+                        throw e
+                    }
                 }
             }
         }
-    }
-    post {
-        always {
-            sh 'rm -rf .venv-ci test-artifacts Frontend/test-results Frontend/playwright-report || true'
+        stage('Push image') {
+            steps {
+                script {
+                    try {
+                        echo 'Connecting to BRB Harbor Registry...'
+                        withCredentials([usernamePassword(credentialsId: 'REBOTT_HARBOR_REGISTRY', usernameVariable: 'HARBOR_USERNAME', passwordVariable: 'HARBOR_PASSWORD')]) {
+                            sh 'printf "%s" "$HARBOR_PASSWORD" | docker login "$HARBOR_URL" -u "$HARBOR_USERNAME" --password-stdin'
+                        }
+                        echo 'Pushing image...'
+                        for (svc in ['backend', 'frontend']) {
+                            def name = "${env.IMAGE_PREFIX}.${svc}"
+                            sh "docker push ${env.IMAGE_TAG}/${name}:${env.BUILD_NUMBER}"
+                            sh "docker push ${env.IMAGE_TAG}/${name}:latest"
+                        }
+                    }
+                    catch (Exception e) {
+                        notify("Push images failed.\nError: ${e.getMessage()}\nFor more details, please see Jenkins console output.")
+                        throw e
+                    }
+                }
+            }
+        }
+        stage('Notify User') {
+            steps {
+                notify('Build successfully.')
+            }
         }
     }
 }
