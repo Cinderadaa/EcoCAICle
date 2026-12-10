@@ -12,11 +12,14 @@ test('unauthenticated administrative pages redirect and APIs reject access', asy
   }
 });
 
-test('Kiosk is public and authenticated Back Office provides Open Kiosk navigation', async ({ page }) => {
+test('Kiosk hides the Back Office entry; direct login and Open Kiosk navigation remain available', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL('/');
-  await page.getByRole('link', { name: 'เข้าสู่ระบบบริษัท · Back Office', exact: true }).click();
-  await expect(page).toHaveURL('/login');
+  await expect(page.getByRole('link', { name: /Back Office|เข้าสู่ระบบ|ล็อกอิน|log\s*in/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Back Office|เข้าสู่ระบบ|ล็อกอิน|log\s*in/i })).toHaveCount(0);
+  await expect(page.locator('a[href="/login"], a[href="/back-office"]')).toHaveCount(0);
+  await page.goto('/login');
+  await expect(page.getByRole('button', { name: 'เข้าสู่ระบบด้วยบัญชีบริษัท', exact: true })).toBeVisible();
   await authenticateAdmin(page);
   await page.goto('/back-office');
   await expect(page.locator('html')).toHaveCSS('cursor', 'default');

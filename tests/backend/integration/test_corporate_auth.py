@@ -151,6 +151,7 @@ class CorporateOAuthIntegrationTest(unittest.TestCase):
         from fastapi import HTTPException
         with patch.dict(os.environ, {
                 'ECOAICLE_ENVIRONMENT': 'production',
+                'ECOAICLE_ADMIN_ORIGIN': 'https://ecocaicle.appclouddd.com',
                 'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://ecocaicle.appclouddd.com/auth/callback'}):
             client_id, redirect_uri = corporate_auth._oauth_profile()
         self.assertEqual(client_id, 'mock-client-id')
@@ -161,9 +162,94 @@ class CorporateOAuthIntegrationTest(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 corporate_auth._oauth_profile()
 
+    def test_callback_profile_is_environment_owned_and_same_origin(self):
+        import os
+        from fastapi import HTTPException
+        # A different registered deployment can be configured without source edits.
+        with patch.dict(os.environ, {
+                'ECOAICLE_ENVIRONMENT': 'production',
+                'ECOAICLE_ADMIN_ORIGIN': 'https://configured.example',
+                'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://configured.example/auth/callback'}):
+            self.assertEqual(corporate_auth._oauth_profile()[1], 'https://configured.example/auth/callback')
+            for redirect in ('https://attacker.example/auth/callback',
+                             'https://configured.example/auth/callback?next=https://attacker.example',
+                             'https://configured.example/auth/callback#fragment',
+                             'https://configured.example/auth/callback/',
+                             'http://configured.example/auth/callback', ''):
+                with self.subTest(redirect=redirect), patch.dict(os.environ, {
+                        'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': redirect}):
+                    with self.assertRaises(HTTPException):
+                        corporate_auth._oauth_profile()
+        for environment, origin in (
+                ('production', 'http://localhost:3002'),
+                ('development', 'https://ecocaicle.appclouddd.com'),
+                ('production', 'https://user:password@configured.example'),
+                ('production', 'https://configured.example/unexpected-path'),
+                ('production', 'https://configured.example?query=value'),
+                ('test', 'http://localhost:3002')):
+            with self.subTest(environment=environment, origin=origin), patch.dict(os.environ, {
+                    'ECOAICLE_ENVIRONMENT': environment, 'ECOAICLE_ADMIN_ORIGIN': origin,
+                    'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': origin + '/auth/callback'}):
+                with self.assertRaises(HTTPException):
+                    corporate_auth._oauth_profile()
+
+    def test_production_registered_callback_pkce_exchange_and_secure_session(self):
+        import os
+        from internal_api.database import connect_database
+        origin = 'https://ecocaicle.appclouddd.com'
+        redirect = origin + '/auth/callback'
+        with patch.dict(os.environ, {
+                'ECOAICLE_ENVIRONMENT': 'production', 'ECOAICLE_ADMIN_ORIGIN': origin,
+                'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': redirect}):
+            state, cookie = self.start_flow()
+            db = connect_database()
+            verifier = db.execute('SELECT code_verifier FROM corporate_oauth_transactions WHERE state_hash=?',
+                                  (corporate_auth._digest(state),)).fetchone()[0]
+            db.close()
+            with patch.object(corporate_auth, '_exchange_code', return_value={
+                    'access_token': 'private-token', 'token_type': 'Bearer'}) as exchange, \
+                 patch.object(corporate_auth, '_get_user_profile', return_value={
+                    'id': 'private-subject', 'username': 'private-user'}) as userinfo:
+                status, headers, _ = self.callback(state, cookie)
+                self.assertEqual(status, 303)
+                self.assertEqual(headers['location'], '/back-office')
+                exchange.assert_called_once_with('mock-code', 'mock-client-id', redirect, verifier)
+                userinfo.assert_called_once_with('private-token')
+                for flag in ('Secure', 'HttpOnly', 'SameSite=lax', 'Path=/'):
+                    self.assertIn(flag, headers['set-cookie'])
+                self.assertNotIn('private-token', str(headers))
+                session = headers['set-cookie'].split(';', 1)[0]
+                status, _, identity = asyncio.run(asgi_request('GET', '/auth/me', headers={'cookie': session}))
+                self.assertEqual(status, 200)
+                self.assertEqual(identity['issuer'], 'appclouddd')
+                self.assertEqual(asyncio.run(asgi_request('POST', '/auth/logout', headers={
+                    'cookie': session, 'origin': origin, 'x-csrf-token': identity['csrf_token']}))[0], 200)
+                self.assertEqual(asyncio.run(asgi_request('GET', '/auth/me', headers={'cookie': session}))[0], 401)
+                self.assertEqual(self.callback(state, cookie)[1]['location'], '/login?error=invalid_state')
+                exchange.assert_called_once()
+
+    def test_localhost_production_mismatch_fails_before_creating_a_transaction(self):
+        import os
+        from internal_api.database import connect_database
+        origin = 'https://ecocaicle.appclouddd.com'
+        # Reproduce the deployed development profile rejecting the public Origin.
+        status, _, body = asyncio.run(asgi_request('POST', '/auth/sso-start', headers={'origin': origin}))
+        self.assertEqual(status, 403)
+        self.assertEqual(body['detail']['error'], 'invalid_origin')
+        with patch.dict(os.environ, {
+                'ECOAICLE_ADMIN_ORIGIN': origin,
+                'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': origin + '/auth/callback'}):
+            status, headers, body = asyncio.run(asgi_request('POST', '/auth/sso-start', headers={'origin': origin}))
+            self.assertEqual(status, 503)  # Public development mode is not a secure production profile.
+            self.assertNotIn('set-cookie', headers)
+        db = connect_database()
+        self.assertEqual(db.execute('SELECT count(*) FROM corporate_oauth_transactions').fetchone()[0], 0)
+        db.close()
+
     def start_flow(self):
+        import os
         status, headers, body = asyncio.run(asgi_request(
-            'POST', '/auth/sso-start', headers={'origin': 'http://localhost:3002'}))
+            'POST', '/auth/sso-start', headers={'origin': os.environ['ECOAICLE_ADMIN_ORIGIN']}))
         self.assertEqual(status, 200)
         from urllib.parse import parse_qs, urlsplit
         authorization_url = urlsplit(body['authorization_url'])
@@ -172,9 +258,13 @@ class CorporateOAuthIntegrationTest(unittest.TestCase):
         self.assertEqual(authorization_url.netloc, 'accounts.appclouddd.com')
         self.assertEqual(query['response_type'], ['code'])
         self.assertEqual(query['client_id'], ['mock-client-id'])
-        self.assertEqual(query['redirect_uri'], ['http://localhost:3002/auth/callback'])
+        self.assertEqual(query['redirect_uri'], [os.environ['ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI']])
         self.assertEqual(query['scope'], ['openid'])
         self.assertEqual(query['code_challenge_method'], ['S256'])
+        for flag in ('HttpOnly', 'SameSite=lax', 'Path=/auth/callback'):
+            self.assertIn(flag, headers['set-cookie'])
+        if os.environ['ECOAICLE_ENVIRONMENT'] == 'production':
+            self.assertIn('Secure', headers['set-cookie'])
         cookie = headers['set-cookie'].split(';', 1)[0]
         state = query['state'][0]
         db = __import__('internal_api.database', fromlist=['connect_database']).connect_database()

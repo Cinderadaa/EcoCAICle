@@ -15,9 +15,10 @@ function safeTarget(location) {
   return SAFE_CALLBACK_TARGETS.has(location) ? location : null;
 }
 
-function failureRedirect(request) {
+function failureRedirect() {
+  // Stay on the public browser origin, even when Next sees an internal proxy URL.
   return new Response(null, { status: 303, headers: {
-    Location: new URL('/login?error=signin_unavailable', request.url).toString(),
+    Location: '/login?error=signin_unavailable',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
   } });
@@ -33,10 +34,11 @@ export async function GET(request) {
       headers: cookie ? { Cookie: cookie } : {},
       cache: 'no-store',
       redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
+      // Backend token exchange and userinfo each have a 10-second deadline.
+      signal: AbortSignal.timeout(25_000),
     });
     const target = safeTarget(response.headers.get('location'));
-    if (response.status !== 303 || !target) return failureRedirect(request);
+    if (response.status !== 303 || !target) return failureRedirect();
     const headers = new Headers({
       Location: target,
       'Cache-Control': 'no-store',
@@ -51,6 +53,6 @@ export async function GET(request) {
     }
     return new Response(null, { status: 303, headers });
   } catch {
-    return failureRedirect(request);
+    return failureRedirect();
   }
 }

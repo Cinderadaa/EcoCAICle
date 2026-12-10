@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
 import {
   getTTState,
   isValidScanPhaseTransition,
@@ -1556,7 +1555,6 @@ export default function Page() {
       {/* ── IDLE ── */}
       {(ttState === TT_STATES.IDLE || screenTransition !== 'idle') && (
         <div className={`tt-page tt-welcome-screen${screenTransition !== 'idle' ? ` tt-welcome-screen--${screenTransition}` : ''}`}>
-          <Link className="tt-admin-entry" href="/login">เข้าสู่ระบบบริษัท · Back Office</Link>
           <div className="tt-idle">
             {/* Blue zone: logo + title */}
             <div className="tt-idle__top">

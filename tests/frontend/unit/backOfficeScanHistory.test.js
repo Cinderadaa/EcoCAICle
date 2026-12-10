@@ -27,8 +27,9 @@ test('Scan History uses the existing protected Back Office layout and feature ga
   assert.match(source('../../../Frontend/src/components/admin/AdminWorkspace.js'), /\['ประวัติการคัดแยก','\/back-office\/scan-history','history'\]/);
 });
 
-test('kiosk exposes a corporate sign-in entry without bypassing the existing OAuth flow', () => {
-  assert.match(source('../../../Frontend/app/page.js'), /<Link className="tt-admin-entry" href="\/login">/);
+test('kiosk hides the Back Office entry while direct login retains the existing OAuth flow', () => {
+  const kiosk = source('../../../Frontend/app/page.js');
+  assert.doesNotMatch(kiosk, /tt-admin-entry|href=["']\/(?:login|back-office)["']/);
   const login = source('../../../Frontend/app/login/page.js');
   assert.match(login, /fetch\('\/api\/auth\/sso-start'/);
   assert.match(login, /messages\[reason\]/);

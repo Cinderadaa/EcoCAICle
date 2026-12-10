@@ -26,6 +26,7 @@ from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from .database import connect_database
+from .web_security import public_origin
 
 AUTHORIZATION_ENDPOINT = "https://accounts.appclouddd.com/oauth/authorize"
 TOKEN_ENDPOINT = "https://accounts.appclouddd.com/oauth/token"
@@ -33,10 +34,6 @@ USERINFO_ENDPOINT = "https://accounts.appclouddd.com/api/user"
 SCOPE = "openid"
 PKCE_METHOD = "S256"
 CALLBACK_PATH = "/auth/callback"
-CALLBACK_URIS = frozenset({
-    "http://localhost:3002/auth/callback",
-    "https://ecocaicle.appclouddd.com/auth/callback",
-})
 TRANSACTION_COOKIE = "ecoaicle_oauth_tx"
 SESSION_COOKIE = "ecoaicle_session"
 TRANSACTION_TTL_SECONDS = 300
@@ -127,16 +124,23 @@ def cleanup_expired() -> None:
 def _oauth_profile() -> tuple[str, str]:
     client_id = os.environ.get("ECOAICLE_CORPORATE_OAUTH_CLIENT_ID", "").strip()
     environment = os.environ.get("ECOAICLE_ENVIRONMENT", "").strip().lower()
-    expected_redirect_uri = {
-        "development": "http://localhost:3002/auth/callback",
-        "production": "https://ecocaicle.appclouddd.com/auth/callback",
-    }.get(environment)
     redirect_uri = os.environ.get("ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI", "").strip()
+    try:
+        origin = public_origin()
+    except (RuntimeError, ValueError):
+        raise HTTPException(503, detail={"error": "corporate_auth_not_configured"}) from None
+    parts = urllib.parse.urlsplit(origin)
+    loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"}
     if (not client_id or len(client_id) > 512
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id)
-            or redirect_uri not in CALLBACK_URIS or redirect_uri != expected_redirect_uri):
+            or environment not in {"development", "production"}
+            or (environment == "production" and parts.scheme != "https")
+            or (environment == "development" and not loopback)
+            or redirect_uri != origin + CALLBACK_PATH):
         raise HTTPException(503, detail={"error": "corporate_auth_not_configured"})
-    # The runtime mode and injected URI must agree with the exact registered callback.
+    # Both values are server-owned environment settings, never request/forwarded
+    # headers. Require the exact same-origin callback and HTTPS in production;
+    # localhost development must not silently become a public insecure profile.
     return client_id, redirect_uri
 
 

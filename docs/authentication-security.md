@@ -37,7 +37,7 @@ This confirms intended public URLs and callback registration, not successful liv
 | Client secret | Not sent or resolved by this adapter; PKCE code exchange includes client ID/verifier, not a client secret |
 | Provider token storage | Access token transient in backend memory only; no access/refresh token persisted or sent to browser |
 
-The confirmed production hostname spelling is exactly `ecocaicle`. Current source reads the configured redirect from `ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI` but additionally validates it against an existing hardcoded callback allowlist and environment profile in `corporate_auth.py`. Thus configuration selects a registered profile; it does not currently permit arbitrary domains. This documentation-only update adds no URL literals to application code and does not remove that existing restriction. Any future registration/domain change needs a separately reviewed configuration/validation change. Environment must be exactly `development` or `production` for `_oauth_profile()`; isolated tests mock the provider/profile boundary.
+The confirmed production hostname spelling is exactly `ecocaicle`. Source reads public Origin and callback from `ECOAICLE_ADMIN_ORIGIN` and `ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI`. It requires the callback to equal the configured Origin plus `/auth/callback` exactly, without deriving either value from request/forwarded headers. Production requires HTTPS; development is restricted to loopback origins. There are no environment-specific domain literals in this validation. Changing domains still requires provider registration and approved environment configuration. Environment must be exactly `development` or `production` for `_oauth_profile()`.
 
 The scope does not imply implemented OIDC discovery, ID-token/JWT signature verification, JWKS handling or refresh flow. This client validates identity using the documented bearer-authenticated `/api/user`, not an ID token. Provider endpoint contracts and registration are external dependencies, not established by source alone.
 
@@ -99,7 +99,7 @@ Profile subject `id` must be nonempty string or integer (not boolean), stringifi
 
 State is bound to the browser by a separate cookie binding hash. Transaction consumption uses `BEGIN IMMEDIATE` and deletes the row before provider exchange, so replay or retry after consumption fails. A failed exchange requires starting a new login. Duplicate/missing/malformed callback parameters are rejected. Session cookies are not signed JWT claims and cannot be constructed from client-side identity fields.
 
-`Frontend/app/auth/callback/route.js` forwards only the well-formed transaction cookie, follows no upstream redirect, and permits only `/back-office` or fixed login-error targets. OAuth callback has a 15-second proxy deadline even though sequential provider requests can each use 10 seconds: slow providers can cause apparent frontend failure after backend work. This is a known deadline mismatch, not evidence of invalid credentials.
+`Frontend/app/auth/callback/route.js` forwards only the well-formed transaction cookie, follows no upstream redirect, and permits only `/back-office` or fixed login-error targets. Its 25-second proxy deadline accommodates the sequential token and userinfo requests (10 seconds each) plus overhead. Failure redirects are relative to preserve the browser's public origin even when Next sees an internal proxy hostname.
 
 ## Authorization, Origin and CSRF
 
@@ -123,6 +123,21 @@ This retained adapter is test/development compatibility, not a corporate fallbac
 - Configuration audit details use an allowlist and secret-like key filtering. User notes/identity labels still require privacy controls.
 - Credentials resolve server-side only; optional `_FILE` sources are not automatically mounted by Compose.
 - TLS verification is enabled; provider redirects are refused. Do not disable certificate validation as a troubleshooting workaround.
+
+## Production investigation and pending fixes
+
+Read-only container inspection and public requests established:
+
+- The public kiosk `/` returned 200 and still contained `tt-admin-entry`, whereas current source removes that link. The running frontend image ID begins `2b7fc4af541a`; its compiled home route still contains the old entry.
+- Production `/login` returned 200. `POST /api/auth/sso-start` with Origin `https://ecocaicle.appclouddd.com` returned **403 `invalid_origin`**, before any provider authorization/code exchange.
+- The running backend image ID begins `422a427945cd`, has no OCI revision label, and its source hashes differ from the working tree. Its environment selects `development`, allowed Origin `http://localhost:3002`, and callback `http://localhost:3002/auth/callback`; its OAuth cookies are therefore not Secure. This is the exact observed production flow blocker, not a provider-role failure.
+- The running OAuth profile uses authorization endpoint `https://accounts.appclouddd.com/oauth/authorize`, `response_type=code`, `scope=openid`, S256 PKCE and the **localhost** redirect. No authorization URL is returned to the production browser because the Origin check rejects the start request first. Client ID/state/challenge values were not logged.
+- Callback routing is reachable: a bare public `/auth/callback` request returns the expected 303 login failure without a code/state. Existing backend logs show prior token-exchange/userinfo/session successes, but do not establish a successful login through the registered production callback.
+- The ignored root `.env` also had conflicting production callback/localhost Origin and duplicate development-mode entries. Pending local configuration now has one production mode, production Origin and registered production callback. Rendered Compose was checked without printing secrets. This does not update any running container or the external Infisical source of truth.
+
+Source fixes remove kiosk admin/login navigation, enforce environment-owned same-origin callback validation, keep callback-error redirects relative, and increase callback proxy timeout. State, S256 PKCE, cookie binding, single-use consumption, token/profile validation, hashed sessions, logout and Origin/CSRF remain enforced.
+
+Validation: **190 backend tests, 57 frontend tests, production frontend build, and 78 isolated Chromium E2E cases passed**. The production-callback regression traces authorization parameters, transaction-bound verifier, exact token-exchange redirect, identity retrieval, Secure session creation, authenticated access, CSRF/logout and replay rejection using mocked provider calls. No live corporate code/token was obtained or exchanged, and no image was deployed. The running images remain stale; live end-to-end production login must be accepted only after a separately authorized rollout with the corrected environment.
 
 ## Security acceptance gaps
 

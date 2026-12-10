@@ -37,7 +37,7 @@ ECOAICLE_ADMIN_ORIGIN=http://localhost:3002
 ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI=http://localhost:3002/auth/callback
 ```
 
-These snippets omit credentials and client identifiers. `MODEL_BASE_URL` is the **private backend address**, not the public production base URL; keep `http://backend:8001` in Compose or `http://127.0.0.1:8001` for local processes. No new public-base environment variable is implemented or required here. Current source additionally restricts callback settings to an explicit environment-specific allowlist; see [authentication](authentication-security.md). This documentation update does not change that existing application validation.
+These snippets omit credentials and client identifiers. `MODEL_BASE_URL` is the **private backend address**, not the public production base URL; keep `http://backend:8001` in Compose or `http://127.0.0.1:8001` for local processes. No new public-base environment variable is implemented or required here. Current source requires the callback to equal the server-configured Origin plus `/auth/callback`, requires HTTPS in production and limits development origins to loopback; see [authentication](authentication-security.md). Public URLs are not inferred from request or forwarded headers.
 
 ## Backend variables
 

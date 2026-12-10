@@ -21,7 +21,7 @@ ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI=https://ecocaicle.appclouddd.com/auth/call
 
 For local development, use `ECOAICLE_ENVIRONMENT=development`, `ECOAICLE_ADMIN_ORIGIN=http://localhost:3002` and `ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI=http://localhost:3002/auth/callback`. Client registration identifiers and credentials are deliberately omitted.
 
-The external HTTPS proxy must route the production domain, including `/auth/callback`, to the loopback frontend on port 3002 and preserve cookies/Origin. Do not expose FastAPI publicly or replace private `MODEL_BASE_URL=http://backend:8001` with the public base URL. The current application additionally validates configured callbacks against its existing registered-profile allowlist; no application logic is changed here. See [configuration](configuration.md#confirmed-public-urls-and-registered-callbacks).
+The external HTTPS proxy must route the production domain, including `/auth/callback`, to the loopback frontend on port 3002 and preserve cookies/Origin. Do not expose FastAPI publicly or replace private `MODEL_BASE_URL=http://backend:8001` with the public base URL. The application validates the configured callback against the server-configured public Origin plus `/auth/callback`, requires HTTPS in production and limits development to loopback. Do not mix a production callback with development mode or localhost Origin. See [configuration](configuration.md#confirmed-public-urls-and-registered-callbacks).
 
 ```mermaid
 flowchart LR

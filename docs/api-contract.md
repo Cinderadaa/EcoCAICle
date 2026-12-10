@@ -207,4 +207,4 @@ Review queue defaults: `review_status=all` (`all`, `pending`, `reviewed`, `unrev
 
 ## Proxy-specific limits
 
-Admin JSON body ≤8 KiB, review ≤64 KiB, backend strict admin parser ≤1 MiB. Administrative/review/history upstream timeout 15 s; page authentication timeout 5 s. OAuth callback also has 15 s although backend token/user requests can each take 10 s. These differences are real operational constraints, not identical end-to-end SLAs.
+Admin JSON body ≤8 KiB, review ≤64 KiB, backend strict admin parser ≤1 MiB. Administrative/review/history upstream timeout 15 s; page authentication timeout 5 s. OAuth callback has a 25 s upstream deadline to accommodate sequential backend token/user requests of up to 10 s each; failure redirects remain relative to the browser origin. These differences are real operational constraints, not identical end-to-end SLAs.
