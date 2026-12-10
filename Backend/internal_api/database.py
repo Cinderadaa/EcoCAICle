@@ -10,7 +10,7 @@ from typing import Any, Mapping, Optional, Union
 
 DatabasePath = Union[str, Path]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 BUSY_TIMEOUT_MS = 10_000
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "v1.sql"
 CORE_TABLES = frozenset({
@@ -24,6 +24,9 @@ CORE_TABLES = frozenset({
     "mapping_decisions",
     "review_decisions",
     "schema_migrations",
+    "corporate_oauth_transactions",
+    "corporate_sessions",
+    "mapping_drafts",
 })
 
 
@@ -40,12 +43,14 @@ def resolve_database_path(database_path: Optional[DatabasePath] = None) -> Path:
 
 def connect_database(database_path: Optional[DatabasePath] = None) -> sqlite3.Connection:
     path = resolve_database_path(database_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
     connection = sqlite3.connect(
         str(path),
         timeout=BUSY_TIMEOUT_MS / 1000,
         isolation_level=None,
     )
+    os.chmod(path, 0o600)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
@@ -68,6 +73,13 @@ def initialize_database(database_path: Optional[DatabasePath] = None) -> Path:
             if migration_table_exists
             else []
         )
+        if (os.environ.get("ECOAICLE_ENVIRONMENT", "development").lower() == "production"
+                and max(applied_versions, default=0) < SCHEMA_VERSION
+                and os.environ.get("ECOAICLE_ALLOW_SCHEMA_MIGRATIONS") != "1"):
+            raise RuntimeError(
+                f"Database schema version {max(applied_versions, default=0)} requires an approved migration "
+                f"to version {SCHEMA_VERSION}; automatic production migration is disabled"
+            )
         if applied_versions and max(applied_versions) > SCHEMA_VERSION:
             raise RuntimeError(
                 f"Database has schema version {max(applied_versions)}; "
@@ -97,6 +109,34 @@ def initialize_database(database_path: Optional[DatabasePath] = None) -> Path:
                     "BEGIN IMMEDIATE;\n" + schema_sql
                     + "\nINSERT INTO schema_migrations (version, name) "
                       "VALUES (2, 'development_back_office_v2') "
+                      "ON CONFLICT(version) DO NOTHING;\nCOMMIT;"
+                )
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+
+        if 3 not in applied_versions:
+            schema_sql = SCHEMA_PATH.with_name("v3.sql").read_text(encoding="utf-8")
+            try:
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n" + schema_sql
+                    + "\nINSERT INTO schema_migrations (version, name) "
+                      "VALUES (3, 'corporate_oauth_sessions_v3') "
+                      "ON CONFLICT(version) DO NOTHING;\nCOMMIT;"
+                )
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+
+        if 4 not in applied_versions:
+            schema_sql = SCHEMA_PATH.with_name("v4.sql").read_text(encoding="utf-8")
+            try:
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n" + schema_sql
+                    + "\nINSERT INTO schema_migrations (version, name) "
+                      "VALUES (4, 'back_office_published_configuration_v4') "
                       "ON CONFLICT(version) DO NOTHING;\nCOMMIT;"
                 )
             except Exception:

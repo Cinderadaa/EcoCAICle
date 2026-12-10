@@ -7,6 +7,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 from pathlib import Path
 import socket
 from PIL import Image
@@ -20,28 +21,28 @@ from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 try:
-    from . import admin_auth, ai_configuration, authorization, provider_router
+    from . import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config
     from .back_office import install as install_back_office
     from .server_credentials import resolve_secret
     from .provider_policy import ProviderBlocked
 except ImportError:  # Docker uses package imports.
-    from internal_api import admin_auth, ai_configuration, authorization, provider_router
+    from internal_api import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config
     from internal_api.back_office import install as install_back_office
     from internal_api.server_credentials import resolve_secret
     from internal_api.provider_policy import ProviderBlocked
 
 try:  # Supports both Docker's working directory and package-style imports.
-    from .database import initialize_database, persist_scan_record, seed_reference_data
+    from .database import initialize_database, persist_scan_record, seed_reference_data, connect_database
     from .mapping_config import (
         DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
         configured_object_name_override,
         load_location_config,
+        validate_location_config,
         normalize_material_subtype,
         normalize_medicine_remaining,
         normalize_object_name_th,
@@ -68,13 +69,14 @@ try:  # Supports both Docker's working directory and package-style imports.
     from .historical_poc import GROUND_TRUTH_SOURCES, build_poc_dataset, public_row
     from .inference_storage import REQUEST_ID_PATTERN
 except ImportError:  # pragma: no cover - exercised when running app.py directly
-    from database import initialize_database, persist_scan_record, seed_reference_data
+    from database import initialize_database, persist_scan_record, seed_reference_data, connect_database
     from mapping_config import (
         DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
         configured_object_name_override,
         load_location_config,
+        validate_location_config,
         normalize_material_subtype,
         normalize_medicine_remaining,
         normalize_object_name_th,
@@ -107,7 +109,7 @@ except ImportError:  # pragma: no cover - uvicorn[standard] normally provides th
     load_dotenv = None
 
 if load_dotenv is not None:
-    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 
 API_URL = os.environ.get("QWEN_API_URL", "https://genai-local.boonrawd.co.th/litellm/v1")
@@ -126,9 +128,12 @@ MODEL = _model_from_environment()
 def _timeout_seconds_from_environment(value: object = None) -> int:
     configured = os.environ.get("QWEN_TIMEOUT_SECONDS", "60") if value is None else value
     try:
-        return max(1, int(configured))
-    except (TypeError, ValueError):
-        return 60
+        timeout = int(configured)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("QWEN_TIMEOUT_SECONDS must be an integer from 5 to 180") from exc
+    if not 5 <= timeout <= 180:
+        raise ValueError("QWEN_TIMEOUT_SECONDS must be an integer from 5 to 180")
+    return timeout
 
 
 QWEN_REQUEST_TIMEOUT_SECONDS = _timeout_seconds_from_environment()
@@ -147,8 +152,9 @@ FALLBACK_METRICS = {"low_confidence": 0, "response_invalid": 0}
 
 
 def _trace_scan_event(event: str, cycle_id: str, **details: object) -> None:
-    """Emit opt-in local diagnostics for tracing a scan through FastAPI."""
-    if os.environ.get("ECOCAICLE_SCAN_TRACE") != "1":
+    """Emit opt-in diagnostics only in non-production environments."""
+    if (os.environ.get("ECOCAICLE_SCAN_TRACE") != "1"
+            or os.environ.get("ECOAICLE_ENVIRONMENT", "development").lower() == "production"):
         return
     entry = {
         "event": event,
@@ -237,8 +243,14 @@ def _is_non_pet_bottle_name(value: object) -> bool:
 
 
 def _chat_completions_url(api_url: str = API_URL) -> str:
-    """Accept either the LiteLLM v1 base URL or its full chat-completions URL."""
+    """Accept only credential-safe HTTPS endpoints (or local development HTTP)."""
     parts = urlsplit(api_url)
+    hostname = (parts.hostname or "").lower()
+    local_http = (os.environ.get("ECOAICLE_ENVIRONMENT", "development").lower() != "production"
+                  and parts.scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"})
+    if (not parts.hostname or parts.username or parts.password or parts.query or parts.fragment
+            or (parts.scheme != "https" and not local_http)):
+        raise ValueError("QWEN_API_URL must use HTTPS without credentials, query, or fragment")
     path = parts.path.rstrip("/")
     if not path.endswith("/chat/completions"):
         path = f"{path}/chat/completions"
@@ -280,18 +292,6 @@ async def snapshot_runtime_ai(request: Request, call_next):
     finally:
         ai_configuration.request_settings.reset(token)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3002",
-        "http://127.0.0.1:3002",
-    ],
-    allow_credentials=True,
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
-)
-
-
 @app.middleware("http")
 async def trace_prediction_requests(request: Request, call_next):
     if request.method != "POST" or request.url.path != "/predict":
@@ -299,8 +299,10 @@ async def trace_prediction_requests(request: Request, call_next):
 
     request_id = str(uuid.uuid4())
     request.state.request_id = request_id
-    scan_cycle_id = request.headers.get("x-scan-cycle-id", "unknown")
-    reset_cycle_id = request.headers.get("x-reset-cycle-id", scan_cycle_id)
+    raw_cycle_id = request.headers.get("x-scan-cycle-id", "unknown")
+    raw_reset_cycle_id = request.headers.get("x-reset-cycle-id", raw_cycle_id)
+    scan_cycle_id = raw_cycle_id if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_cycle_id) else "unknown"
+    reset_cycle_id = raw_reset_cycle_id if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_reset_cycle_id) else "unknown"
     started_at = time.perf_counter()
     LOGGER.info(
         "POST /predict ingress request_id=%s reset_cycle_id=%s content_length=%s",
@@ -322,9 +324,10 @@ async def trace_prediction_requests(request: Request, call_next):
         response = await call_next(request)
     except (OSError, urllib.error.URLError, json.JSONDecodeError, ModelResponseError) as exc:
         elapsed_ms = round((time.perf_counter() - started_at) * 1000, 3)
-        LOGGER.exception(
-            "POST /predict failed request_id=%s http_status=500 elapsed_ms=%s",
+        LOGGER.error(
+            "POST /predict failed request_id=%s error_type=%s elapsed_ms=%s",
             request_id,
+            type(exc).__name__,
             elapsed_ms,
         )
         _trace_scan_event(
@@ -332,7 +335,7 @@ async def trace_prediction_requests(request: Request, call_next):
             scan_cycle_id,
             request_id=request_id,
             name=type(exc).__name__,
-            message=str(exc),
+            message="upstream_or_inference_failure",
             resetCycleId=reset_cycle_id,
             elapsedMs=elapsed_ms,
         )
@@ -392,54 +395,49 @@ except StorageConfigurationError as exc:
 async def load_mapping_foundation() -> None:
     global MAPPING_CONFIG, MAPPING_SERVICE, PHASE4_STORAGE, REVIEW_SERVICE, SCAN_HISTORY_SERVICE, SQLITE_READY, RUNTIME_CONFIG_READY
     initialize_database()
+    corporate_auth.cleanup_expired()
     ai_configuration.initialize()
+    corporate_auth.register_flow(corporate_auth.AppCloudDDOAuthFlow())
+    authorization.register_identity_provider(corporate_auth.CorporateIdentityProvider())
     if admin_auth.enabled():
         admin_auth.public_origin()
     RUNTIME_CONFIG_READY = True
     try:
-        MAPPING_CONFIG = load_location_config(
-            location_id=MAPPING_LOCATION_ID,
-            config_dir=MAPPING_CONFIG_DIRECTORY,
-        )
+        check = connect_database()
+        try:
+            published = check.execute(
+                "SELECT config_json FROM mapping_versions WHERE location_id=? AND activated_at IS NOT NULL AND retired_at IS NULL",
+                (MAPPING_LOCATION_ID,),
+            ).fetchone()
+            location = check.execute("SELECT 1 FROM locations WHERE id=?", (MAPPING_LOCATION_ID,)).fetchone()
+        finally:
+            check.close()
+        if published and published["config_json"]:
+            active_config = back_office_config.load_published(MAPPING_LOCATION_ID)
+        else:
+            # JSON is an import/bootstrap source only. Existing published DB snapshots always win.
+            bootstrap = load_location_config(location_id=MAPPING_LOCATION_ID, config_dir=MAPPING_CONFIG_DIRECTORY)
+            config_directory = Path(MAPPING_CONFIG_DIRECTORY or DEFAULT_CONFIG_DIRECTORY)
+            if not location:
+                seed_reference_data(bootstrap, config_directory / f"{MAPPING_LOCATION_ID}.json")
+            raw_bootstrap = json.loads((config_directory / f"{MAPPING_LOCATION_ID}.json").read_text(encoding="utf-8"))
+            active_config = back_office_config.bootstrap_published(MAPPING_LOCATION_ID, raw_bootstrap)
+        MAPPING_CONFIG = validate_location_config(active_config, expected_location_id=MAPPING_LOCATION_ID)
         MAPPING_SERVICE = MappingService(MAPPING_CONFIG)
-    except MappingConfigError:
-        LOGGER.exception(
-            "Mapping configuration failed validation for location %s",
-            MAPPING_LOCATION_ID,
-        )
-        raise
-    LOGGER.info(
-        "Loaded mapping configuration location=%s version=%s",
-        MAPPING_CONFIG.location_id,
-        MAPPING_CONFIG.mapping_version,
-    )
-    try:
-        initialize_database()
-        config_directory = Path(MAPPING_CONFIG_DIRECTORY or DEFAULT_CONFIG_DIRECTORY)
-        seed_reference_data(
-            MAPPING_CONFIG,
-            config_directory / f"{MAPPING_CONFIG.location_id}.json",
-        )
         SQLITE_READY = True
-        LOGGER.info("SQLite reference data initialized")
+        LOGGER.info("Loaded published database mapping location=%s version=%s", MAPPING_CONFIG.location_id, MAPPING_CONFIG.mapping_version)
     except Exception as exc:
         SQLITE_READY = False
-        LOGGER.warning(
-            "SQLite startup persistence unavailable error_type=%s",
-            type(exc).__name__,
-        )
+        LOGGER.error("Published mapping configuration is unavailable; refusing JSON-only runtime error_type=%s", type(exc).__name__)
+        raise
     try:
         # Do not serve prediction traffic unless its configured storage root
         # is available. Each scan requires a persisted image and inference row.
         PHASE4_STORAGE = InferenceStorage(StorageConfig.from_environment())
         PHASE4_STORAGE.initialize()
-        LOGGER.info(
-            "Phase 4 storage initialized root=%s retention_days=%s",
-            PHASE4_STORAGE.config.root,
-            PHASE4_STORAGE.config.retention_days,
-        )
-    except (StorageConfigurationError, StorageFailure):
-        LOGGER.exception("Phase 4 storage is unavailable; prediction service cannot start")
+        LOGGER.info("Phase 4 storage initialized")
+    except (StorageConfigurationError, StorageFailure) as exc:
+        LOGGER.error("Phase 4 storage is unavailable; prediction service cannot start error_type=%s", type(exc).__name__)
         raise
     REVIEW_SERVICE = ReviewService(PHASE4_STORAGE, MAPPING_CONFIG)
     SCAN_HISTORY_SERVICE = ScanHistoryService(PHASE4_STORAGE)
@@ -871,6 +869,11 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
     }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
+
+
 def _post_json(payload: dict, provider: Optional[str] = None) -> dict:
     selected_provider = (provider or _active_ai().provider).strip().lower()
     if selected_provider not in {"litellm", "ollama_native"}:
@@ -886,11 +889,10 @@ def _post_json(payload: dict, provider: Optional[str] = None) -> dict:
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(
-        request,
-        timeout=_active_ai().timeout_seconds,
-        context=SSL_CONTEXT,
-    ) as response:
+    opener = urllib.request.build_opener(
+        _NoRedirect(), urllib.request.HTTPSHandler(context=SSL_CONTEXT)
+    )
+    with opener.open(request, timeout=_active_ai().timeout_seconds) as response:
         result = json.loads(response.read().decode("utf-8"))
     if not isinstance(result, dict):
         raise ModelResponseError("Expected a JSON object from model provider")
@@ -1668,6 +1670,16 @@ async def health():
 
 @app.post("/predict")
 async def predict(request: Request, file: UploadFile = File(...)) -> object:
+    global MAPPING_CONFIG, MAPPING_SERVICE, REVIEW_SERVICE
+    # Resolve the trusted deployment location's current published DB snapshot per scan.
+    active_raw = back_office_config.load_published(MAPPING_LOCATION_ID)
+    refreshed = validate_location_config(active_raw, expected_location_id=MAPPING_LOCATION_ID)
+    MAPPING_CONFIG = refreshed
+    scan_mapper = MappingService(refreshed)
+    scan_version = refreshed.mapping_version
+    MAPPING_SERVICE = scan_mapper
+    if PHASE4_STORAGE is not None:
+        REVIEW_SERVICE = ReviewService(PHASE4_STORAGE, refreshed)
     request_id = getattr(request.state, "request_id", None) or str(uuid.uuid4())
     request_headers = request.headers if request is not None else {}
     reset_cycle_id = request_headers.get(
@@ -1680,12 +1692,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     image_save_status = "failed"
     storage_error_type: Optional[str] = None
 
-    LOGGER.info(
-        "Image upload received request_id=%s filename=%s content_type=%s",
-        request_id,
-        file.filename,
-        file.content_type,
-    )
+    LOGGER.info("Image upload received request_id=%s", request_id)
     image_bytes = await file.read(PHASE4_STORAGE.config.max_image_bytes + 1)
     try:
         image_metadata = validate_image_bytes(
@@ -1743,7 +1750,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             bin_id=None,
             bin_number=None,
             bin_name=None,
-            mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+            mapping_version=scan_version,
             classification_status="api_error",
             mapping_fallback=False,
             status="api_error",
@@ -1783,7 +1790,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             bin_id=None,
             bin_number=None,
             bin_name=None,
-            mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+            mapping_version=scan_version,
             classification_status="api_error",
             mapping_fallback=False,
             status="api_error",
@@ -1853,7 +1860,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             bin_id=None,
             bin_number=None,
             bin_name=None,
-            mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+            mapping_version=scan_version,
             classification_status="api_error",
             mapping_fallback=False,
             status="api_error",
@@ -1877,7 +1884,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             image_save_status=image_save_status, storage_error_type=storage_error_type,
             object_name_th=None, waste_category=None, confidence=None, has_food_scraps=None,
             has_liquid=None, bin_id=None, bin_number=None, bin_name=None,
-            mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+            mapping_version=scan_version,
             classification_status="needs_review", mapping_fallback=False,
             status="needs_review", error_type="ModelResponseError",
         )
@@ -1888,7 +1895,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
 
     category = parsed_model_response[0]
     confidence = parsed_model_response[7]
-    low_confidence = confidence < (MAPPING_CONFIG.confidence_threshold if MAPPING_CONFIG else 0)
+    low_confidence = confidence < (refreshed.confidence_threshold)
     if low_confidence:
         FALLBACK_METRICS["low_confidence"] += 1
     LOGGER.info(
@@ -1939,7 +1946,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         confidence=confidence,
     )
     try:
-        mapping_decision = MAPPING_SERVICE.resolve(
+        mapping_decision = scan_mapper.resolve(
             location_id=MAPPING_LOCATION_ID,
             waste_category=waste_type,
             confidence=confidence,
@@ -1950,7 +1957,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             has_liquid=has_liquid,
             medicine_remaining=medicine_remaining,
         )
-        preparation_decision = MAPPING_SERVICE.resolve_preparation(
+        preparation_decision = scan_mapper.resolve_preparation(
             location_id=MAPPING_LOCATION_ID,
             waste_category=waste_type,
             has_food_scraps=has_food_scraps,
@@ -1959,7 +1966,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             mapping_decision=mapping_decision,
         )
     except (LocationMismatchError, KeyError, MappingConfigError) as exc:
-        LOGGER.exception("Mapping resolution failed for request_id=%s", request_id)
+        LOGGER.error("Mapping resolution failed request_id=%s error_type=%s", request_id, type(exc).__name__)
         response = _api_error_response(
             request_id,
             {
@@ -1988,7 +1995,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             bin_id=None,
             bin_number=None,
             bin_name=None,
-            mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+            mapping_version=scan_version,
             classification_status="api_error",
             mapping_fallback=False,
             status="api_error",

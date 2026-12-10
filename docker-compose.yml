@@ -1,18 +1,60 @@
+
 services:
   backend:
+    image: ${BACKEND_IMAGE:-ecoalcle_rada-backend}
     build:
       context: ./Backend
       dockerfile: Dockerfile
-    env_file:
-      - ./Backend/.env
+      args:
+        OCI_VERSION: ${OCI_VERSION:-local}
+        OCI_REVISION: ${OCI_REVISION:-unknown}
+
     environment:
-      # The frontend reaches the API using the Docker service name.
+      ECOAICLE_ENVIRONMENT: ${ECOAICLE_ENVIRONMENT:-development}
+      ECOAICLE_LOCAL_AUTH_ENABLED: "0"
+      ECOAICLE_ALLOW_SCHEMA_MIGRATIONS: "0"
       ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
       ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
+
+      # AI configuration
+      QWEN_API_URL: ${QWEN_API_URL:-https://genai-local.boonrawd.co.th/litellm/v1}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_API_KEY_FILE: ${QWEN_API_KEY_FILE:-}
+      QWEN_PROVIDER: ${QWEN_PROVIDER:-litellm}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3.8:27b}
+      QWEN_TIMEOUT_SECONDS: ${QWEN_TIMEOUT_SECONDS:-60}
+      QWEN_MAX_IMAGE_SIDE: ${QWEN_MAX_IMAGE_SIDE:-1024}
+      QWEN_TRAY_CROP: ${QWEN_TRAY_CROP:-}
+      QWEN_CA_BUNDLE: ${QWEN_CA_BUNDLE:-}
+      ECOAICLE_ENABLE_LEGACY_OLLAMA: "0"
+      ECOAICLE_AI_MODELS: ${ECOAICLE_AI_MODELS:-}
+      ECOAICLE_AZURE_MODELS: ${ECOAICLE_AZURE_MODELS:-[]}
+      ECOAICLE_AZURE_INFERENCE_APPROVED: ${ECOAICLE_AZURE_INFERENCE_APPROVED:-0}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_API_KEY_FILE: ${AZURE_OPENAI_API_KEY_FILE:-}
+      AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-2024-08-01-preview}
+
+      # Corporate OAuth
+      ECOAICLE_CORPORATE_OAUTH_CLIENT_ID: ${ECOAICLE_CORPORATE_OAUTH_CLIENT_ID:?OAuth Client ID required}
+      ECOAICLE_ADMIN_ORIGIN: ${ECOAICLE_ADMIN_ORIGIN:?Admin origin required}
+      ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI: ${ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI:?OAuth callback required}
+
+      # Application configuration
+      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      ECOCAICLE_MAPPING_CONFIG_DIR: ${ECOCAICLE_MAPPING_CONFIG_DIR:-/app/Backend/internal_api/config/locations}
+      ECOCAICLE_PROMPT_VERSION: ${ECOCAICLE_PROMPT_VERSION:-qwen-waste-classification-v13}
+      ECOCAICLE_SCAN_TRACE: ${ECOCAICLE_SCAN_TRACE:-0}
+      ECOAICLE_SCAN_HISTORY_ENABLED: ${ECOAICLE_SCAN_HISTORY_ENABLED:-1}
+      ECOAICLE_MAX_IMAGE_BYTES: ${ECOAICLE_MAX_IMAGE_BYTES:-}
+
     volumes:
-      # Preserve the existing image/JSONL storage mount.
       - backend_data:/var/lib/ecoaicle
       - sqlite_data:/var/lib/ecoaicle/sqlite
+
+    expose:
+      - "8001"
+
     healthcheck:
       test:
         - CMD
@@ -25,28 +67,65 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   frontend:
+    image: ${FRONTEND_IMAGE:-ecoalcle_rada-frontend}
     build:
       context: ./Frontend
       dockerfile: Dockerfile
-    env_file:
-      - ./Frontend/.env.local
+      args:
+        OCI_VERSION: ${OCI_VERSION:-local}
+        OCI_REVISION: ${OCI_REVISION:-unknown}
+
     environment:
       NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
       MODEL_BASE_URL: http://backend:8001
-      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      ECOAICLE_ENVIRONMENT: ${ECOAICLE_ENVIRONMENT:-development}
+      ECOAICLE_LOCAL_AUTH_ENABLED: "0"
       ECOAICLE_SCAN_HISTORY_ENABLED: ${ECOAICLE_SCAN_HISTORY_ENABLED:-1}
-      NEXT_PUBLIC_USE_MOCK_CLASSIFICATION: ${NEXT_PUBLIC_USE_MOCK_CLASSIFICATION:-false}
-      ECOCAICLE_REVIEWER_TOKEN: ${ECOCAICLE_REVIEWER_TOKEN:-}
+      ECOCAICLE_LOCATION_ID: ${ECOCAICLE_LOCATION_ID:-ICT-001}
+      NEXT_PUBLIC_LOW_CONFIDENCE_THRESHOLD: ${NEXT_PUBLIC_LOW_CONFIDENCE_THRESHOLD:-0.85}
+      NEXT_PUBLIC_LIQUID_DISPOSAL_GUIDANCE: ${NEXT_PUBLIC_LIQUID_DISPOSAL_GUIDANCE:-}
+
     depends_on:
       backend:
         condition: service_healthy
+
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3002/')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
 volumes:
   backend_data:
+    name: ${BACKEND_DATA_VOLUME:?Persistent backend volume name required}
+    external: true
+
   sqlite_data:
+    name: ${SQLITE_DATA_VOLUME:?Persistent SQLite volume name required}
+    external: true

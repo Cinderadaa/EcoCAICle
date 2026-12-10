@@ -1,9 +1,7 @@
-"""Selective reuse of Backend/azure-poc/internal_api/azure_tags.py.
+"""Azure OpenAI vision client, strict response validation and safe diagnostics.
 
-Source SHA-256: 659e130389c7715e7cdf433cf8f7f4426b0075484e17c7bd1e1fbb9f38ea77d2.
-Prompt, central crop, Azure API-key client, validation and redaction are reused.
-Main-app additions: explicit external-approval guard, bounded/no-redirect HTTP,
-TLS-context injection, truncation/ranking/enum validation. POC stays untouched.
+The integrated provider uses this client through the shared classification and
+mapping pipeline, with explicit approval, bounded/no-redirect HTTP and TLS checks.
 """
 
 from __future__ import annotations

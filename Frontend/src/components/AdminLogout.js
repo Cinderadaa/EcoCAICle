@@ -9,5 +9,5 @@ export default function AdminLogout() {
       await adminRequest('/api/auth/logout', { method: 'POST' });
       window.location.assign('/login');
     } catch (err) { setError(err.message); }
-  }}>Logout</button>{error && <span role="alert">{error}</span>}</>;
+  }}>ออกจากระบบ</button>{error && <span role="alert">{error}</span>}</>;
 }

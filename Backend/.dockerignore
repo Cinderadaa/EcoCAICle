@@ -15,7 +15,8 @@ README.md
 **/*.pem
 **/*.key
 
-# Keep local datasets, test assets, repository metadata, and generated files out.
+# Backend/ is the build context; root tests/, examples/, and docs/ are outside it.
+# Keep local datasets, repository metadata, and generated files out.
 .git/
 **/.git/
 dataset/
@@ -34,5 +35,21 @@ experiments/
 *.jpeg
 *.png
 *.webp
+**/*.jpg
+**/*.jpeg
+**/*.png
+**/*.webp
 .DS_Store
 **/.DS_Store
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
+**/*.jsonl
+**/phase4/
+**/data/
+**/node_modules/
+**/.venv/
+**/*.p12
+**/*.pfx

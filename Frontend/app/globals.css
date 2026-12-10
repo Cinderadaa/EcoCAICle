@@ -6,6 +6,24 @@
    User stands ~1m away, 10s interaction window
    ================================================ */
 
+.tt-admin-entry {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 20;
+  max-width: calc(100% - 32px);
+  padding: 12px 18px;
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--tt-blue-dark);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 2px 12px #0002;
+}
+.tt-admin-entry:hover { text-decoration: underline; }
+.tt-admin-entry:focus-visible { outline: 3px solid var(--tt-blue-dark); outline-offset: 3px; }
+
 /* ── EcoCAICle CI Palette ── */
 :root {
   /* Primary blue from EcoCAICle logo */
@@ -58,7 +76,18 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+}
+
+/* Hide the cursor only in kiosk mode, never on Login or Back Office. */
+html:not(:has(.admin-interactive)),
+html:not(:has(.admin-interactive)) *,
+html:not(:has(.admin-interactive)) *::before,
+html:not(:has(.admin-interactive)) *::after {
   cursor: none !important;
+}
+
+html:has(.admin-interactive) {
+  cursor: default !important;
 }
 
 html {

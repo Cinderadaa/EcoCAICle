@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
+from typing import Optional
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -15,6 +17,7 @@ from . import admin_auth as local_auth
 from . import ai_configuration as config
 from .provider_policy import ProviderBlocked
 from . import corporate_auth
+from . import back_office_config as mapping_config_api
 
 router = APIRouter()
 
@@ -43,7 +46,7 @@ async def parse_body(request: Request, model):
     data = bytearray()
     async for chunk in request.stream():
         data.extend(chunk)
-        if len(data) > 8192:
+        if len(data) > 1_048_576:
             raise HTTPException(413, detail={"error": "request_too_large"})
     try:
         return model(**json.loads(data))
@@ -52,15 +55,157 @@ async def parse_body(request: Request, model):
         raise HTTPException(422, detail={"error": "invalid_request"})
 
 
+class ConfigPayload(StrictPayload):
+    config: dict
+
+
+class SimulationPayload(StrictPayload):
+    config: dict
+    attributes: Optional[dict] = None
+
+
+class LocationPayload(StrictPayload):
+    id: Optional[StrictStr] = None
+    name: StrictStr
+    timezone: StrictStr = "UTC"
+    description: StrictStr = ""
+    active: bool = True
+
+
+class BinPayload(StrictPayload):
+    id: Optional[StrictStr] = None
+    bin_number: StrictStr
+    name: StrictStr
+    waste_stream: object = Field(default_factory=list)
+    active: bool = True
+    display_order: StrictInt = 0
+    color: StrictStr = "#64748b"
+    instructions: StrictStr = ""
+
+
+@router.get("/admin/mapping-schema")
+async def mapping_schema(request: Request):
+    auth.require_admin(request)
+    from .mapping_config import SUPPORTED_WASTE_CATEGORIES, SUPPORTED_MATERIAL_SUBTYPES, SUPPORTED_VISIBLE_CONDITIONS, SUPPORTED_FALLBACK_STATUSES
+    return {"waste_categories": sorted(SUPPORTED_WASTE_CATEGORIES), "material_subtypes": sorted(SUPPORTED_MATERIAL_SUBTYPES),
+            "visible_conditions": sorted(SUPPORTED_VISIBLE_CONDITIONS), "medicine_remaining": ["present", "empty", "unknown"],
+            "fallback_statuses": sorted(SUPPORTED_FALLBACK_STATUSES), "condition_fields": ["waste_categories", "material_subtypes", "visible_conditions", "medicine_remaining_values", "has_food_scraps", "has_liquid", "minimum_confidence", "eligible_object_names_th"]}
+
+
+@router.get("/admin/audit-logs")
+async def audit_logs(request: Request, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)):
+    auth.require_admin(request)
+    return mapping_config_api.audit_history(limit, offset)
+
+
+@router.get("/admin/locations")
+async def get_locations(request: Request):
+    auth.require_admin(request)
+    return {"items": mapping_config_api.list_locations()}
+
+
+@router.post("/admin/locations")
+async def create_location(request: Request):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, LocationPayload)
+    return mapping_config_api.save_location(payload.model_dump(exclude_unset=True), identity.audit_actor, actor_display=identity.username)
+
+
+@router.delete("/admin/locations/{location_id}")
+async def deactivate_location(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    return mapping_config_api.deactivate_location(location_id, identity.audit_actor, identity.username)
+
+
+@router.get("/admin/locations/{location_id}")
+async def get_location(request: Request, location_id: str):
+    auth.require_admin(request)
+    return mapping_config_api.get_location(location_id)
+
+
+@router.put("/admin/locations/{location_id}")
+async def update_location(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, LocationPayload)
+    return mapping_config_api.save_location(payload.model_dump(exclude_unset=True), identity.audit_actor, location_id, identity.username)
+
+
+@router.post("/admin/locations/{location_id}/bins")
+async def create_bin(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, BinPayload)
+    return mapping_config_api.save_bin(location_id, payload.model_dump(exclude_unset=True), identity.audit_actor, actor_display=identity.username)
+
+
+@router.put("/admin/locations/{location_id}/bins/{bin_id}")
+async def update_bin(request: Request, location_id: str, bin_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, BinPayload)
+    return mapping_config_api.save_bin(location_id, payload.model_dump(exclude_unset=True), identity.audit_actor, bin_id, identity.username)
+
+
+@router.delete("/admin/locations/{location_id}/bins/{bin_id}")
+async def deactivate_bin(request: Request, location_id: str, bin_id: str):
+    identity = auth.require_admin(request)
+    return mapping_config_api.deactivate_bin(location_id, bin_id, identity.audit_actor, identity.username)
+
+
+@router.put("/admin/locations/{location_id}/draft")
+async def save_mapping_draft(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, ConfigPayload)
+    return mapping_config_api.save_draft(location_id, payload.config, identity.audit_actor, identity.username)
+
+
+@router.post("/admin/locations/{location_id}/validate")
+async def validate_mapping(request: Request, location_id: str):
+    auth.require_admin(request)
+    payload = await parse_body(request, ConfigPayload)
+    return mapping_config_api.validate_draft(location_id, payload.config)
+
+
+@router.post("/admin/locations/{location_id}/simulate")
+async def simulate_mapping(request: Request, location_id: str):
+    auth.require_admin(request)
+    payload = await parse_body(request, SimulationPayload)
+    return mapping_config_api.validate_draft(location_id, payload.config, simulate=payload.attributes or {})
+
+
+@router.post("/admin/locations/{location_id}/publish")
+async def publish_mapping(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, ConfigPayload)
+    return mapping_config_api.publish(location_id, payload.config, identity.audit_actor, identity.username)
+
+
+@router.get("/admin/locations/{location_id}/versions")
+async def mapping_versions(request: Request, location_id: str):
+    auth.require_admin(request)
+    return {"items": mapping_config_api.history(location_id)}
+
+
+@router.post("/admin/locations/{location_id}/versions/{version}/rollback")
+async def rollback_mapping(request: Request, location_id: str, version: str):
+    identity = auth.require_admin(request)
+    versions = mapping_config_api.history(location_id)
+    chosen = next((v for v in versions if v["version"] == version and v["config_json"]), None)
+    if not chosen:
+        raise HTTPException(404, detail={"error": "mapping_version_not_found"})
+    config = json.loads(chosen["config_json"])
+    config["mapping_version"] = f"{version}-rollback-{time.time_ns()}"
+    config["mapping_rulebook"]["version"] = config["mapping_version"]
+    return mapping_config_api.publish(location_id, config, identity.audit_actor, identity.username)
+
+
 @router.post("/auth/sso-start")
 async def sso_start(request: Request):
     local_auth.check_origin(request)
     return await corporate_auth.require_flow().start(request)
 
 
-@router.get("/auth/sso-callback")
+@router.get("/auth/callback")
+@router.get("/auth/sso-callback")  # Legacy internal alias; public browser URI is /auth/callback.
 async def sso_callback(request: Request):
-    # No local-login fallback and no unverified code/token/identity handling.
     return await corporate_auth.require_flow().callback(request)
 
 
@@ -109,7 +254,7 @@ async def save(request: Request):
     identity = auth.require_admin(request)
     payload = await parse_body(request, SavePayload)
     return asdict(config.save(payload.provider, payload.model, payload.timeout_seconds,
-                              payload.expected_version, identity.audit_actor))
+                              payload.expected_version, identity.audit_actor, identity.username))
 
 
 @router.get("/admin/ai/configuration/history")
@@ -126,7 +271,7 @@ async def connection_test(request: Request):
     import os
     context = ssl.create_default_context(cafile=os.environ.get("QWEN_CA_BUNDLE") or None)
     return await asyncio.to_thread(config.test_connection, payload.provider, payload.model,
-                                   payload.timeout_seconds, identity.audit_actor, context)
+                                   payload.timeout_seconds, identity.audit_actor, context, identity.username)
 
 
 def install(app) -> None:

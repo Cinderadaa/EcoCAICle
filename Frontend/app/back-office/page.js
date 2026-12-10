@@ -1,22 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { adminRequest } from '../../src/lib/adminClient';
-import { useWorkspace } from '@/components/admin/AdminWorkspace';
-import { PageHeading, Badge, Notice, Empty } from '@/components/admin/UI';
+import { PageHeading, Badge, Notice, Empty, AuditTable } from '@/components/admin/UI';
 
-// Preview fixtures only. They describe known local Qwen settings and deliberately
-// do not invent an Azure deployment name or infer Azure approval.
-const MOCK = {
-  provider: 'litellm', model: 'qwen3.8:27b', timeout_seconds: 60, version: 0,
-  catalog: { providers: [
-    { id: 'litellm', label: 'Qwen · internal LiteLLM', models: ['qwen3.8:27b'], enabled: true, selectable: true, status: 'available', reason: 'Known internal Qwen runtime; preview data only.' },
-    { id: 'azure_openai', label: 'Azure OpenAI', models: [], enabled: false, selectable: true, status: 'not_configured', reason: 'No Azure deployment catalog or approval status is loaded in UI preview.' },
-  ], external_openai: { enabled: false, status: 'not_configured', reason: 'Azure readiness is not queried in UI preview.' } },
-};
-const statusLabel = { available: 'Available', not_configured: 'Not Configured', restricted: 'Restricted' };
+const statusLabel = { available: 'พร้อมใช้งาน', not_configured: 'ยังไม่ตั้งค่า', restricted: 'จำกัดการใช้งาน' };
 
 export default function AIConfigurationPage() {
-  const { preview } = useWorkspace();
   const [catalog, setCatalog] = useState(null);
   const [config, setConfig] = useState(null);
   const [history, setHistory] = useState([]);
@@ -25,12 +14,6 @@ export default function AIConfigurationPage() {
   const [ready, setReady] = useState(false);
 
   async function load() {
-    if (preview) {
-      setCatalog(MOCK.catalog);
-      setConfig({ provider: MOCK.provider, model: MOCK.model, timeout_seconds: MOCK.timeout_seconds, version: MOCK.version });
-      setHistory([]);
-      return;
-    }
     const [providers, settings, events] = await Promise.all([
       adminRequest('/api/admin/ai/providers'),
       adminRequest('/api/admin/ai/configuration'),
@@ -43,30 +26,13 @@ export default function AIConfigurationPage() {
 
   useEffect(() => {
     let alive = true;
-    fetch('/api/auth/ui-preview', { cache: 'no-store' }).then((response) => {
-      if (!response.ok) throw new Error('Preview status unavailable');
-      return response.json();
-    }).then(({ enabled }) => {
-      if (!alive) return;
-      if (enabled) {
-        setCatalog(MOCK.catalog);
-        setConfig({ provider: MOCK.provider, model: MOCK.model, timeout_seconds: MOCK.timeout_seconds, version: MOCK.version });
-        setHistory([]);
-        setReady(true);
-      } else {
-        load().then(() => { if (alive) setReady(true); }).catch((error) => {
-          if (alive) { setMessage(error.message); setReady(true); }
-        });
-      }
-    }).catch((error) => { if (alive) { setMessage(error.message); setReady(true); } });
+    load().then(() => { if (alive) setReady(true); }).catch((error) => {
+      if (alive) { setMessage(error.message); setReady(true); }
+    });
     return () => { alive = false; };
   }, []);
 
   async function action(testConnection) {
-    if (preview) {
-      setMessage(testConnection ? 'Preview only: no provider was contacted.' : 'Preview only: configuration was not saved.');
-      return;
-    }
     setBusy(true);
     setMessage('');
     try {
@@ -87,76 +53,75 @@ export default function AIConfigurationPage() {
       ]);
       setConfig(saved);
       setHistory(events.items || []);
-      setMessage('Configuration saved to runtime. Subsequent requests read the saved provider/model; no rebuild or automatic fallback.');
+      setMessage('บันทึกการตั้งค่าแล้ว คำขอถัดไปจะใช้ผู้ให้บริการและโมเดลใหม่นี้ โดยไม่ต้องเริ่มระบบใหม่');
     } catch (error) {
-      setMessage(`${error.message}${error.status === 409 ? ' Reload the saved configuration before retrying.' : ''}`);
+      setMessage(`${error.message}${error.status === 409 ? ' โหลดการตั้งค่าล่าสุดก่อนลองอีกครั้ง' : ''}`);
     } finally {
       setBusy(false);
     }
   }
 
-  if (!ready) return <><PageHeading title="AI Configuration" description="Select an approved classification provider and runtime model." /><div className="admin-card">Loading configuration…</div></>;
+  if (!ready) return <><PageHeading title="ตั้งค่า AI" description="เลือกผู้ให้บริการและโมเดลที่ระบบอนุญาต" /><div className="admin-card">กำลังโหลดการตั้งค่า…</div></>;
   const selectedProvider = catalog?.providers?.find((provider) => provider.id === config?.provider);
   const usable = Boolean(selectedProvider?.enabled && selectedProvider?.models?.includes(config?.model));
   const activeLabel = catalog?.providers?.find((provider) => provider.id === config?.provider)?.label || config?.provider || '—';
 
   return <>
-    <PageHeading title="AI Configuration" description="Select an approved provider and model. Provider readiness and inference authorization are controlled by server policy."><Badge tone={preview ? 'warning' : 'success'}>{preview ? 'Preview data' : 'Backend configuration'}</Badge></PageHeading>
+    <PageHeading title="ตั้งค่า AI" description="เลือกผู้ให้บริการและโมเดลที่ได้รับอนุญาต การเปิดใช้ขึ้นอยู่กับนโยบายของระบบ"><Badge tone="success">การตั้งค่าจากระบบ</Badge></PageHeading>
     {message && <Notice>{message}</Notice>}
     {config && catalog ? <>
       <div className="admin-grid ai-summary">
-        <div className="stat-card"><span>Backend-selected provider</span><strong>{activeLabel}</strong><small>{preview ? 'Mock preview · not a live runtime value' : 'Read from the saved backend runtime configuration'}</small></div>
-        <div className="stat-card"><span>Active model / deployment</span><strong className="model-value">{config.model || 'Not configured'}</strong><small>{preview ? 'Preview only' : `Configuration version ${config.version}`}</small></div>
-        <div className="stat-card"><span>Inference readiness</span><strong>{statusLabel[selectedProvider?.status] || (usable ? 'Available' : 'Unavailable')}</strong><small>{selectedProvider?.reason || 'Provider status not supplied by backend.'}</small></div>
+        <div className="stat-card"><span>ผู้ให้บริการที่ระบบเลือก</span><strong>{activeLabel}</strong><small>อ่านจากการตั้งค่าที่บันทึกในระบบ</small></div>
+        <div className="stat-card"><span>โมเดลหรือ deployment ที่ใช้งาน</span><strong className="model-value">{config.model || 'ยังไม่ตั้งค่า'}</strong><small>{`ฉบับการตั้งค่า ${config.version}`}</small></div>
+        <div className="stat-card"><span>สถานะการประมวลผล</span><strong>{statusLabel[selectedProvider?.status] || (usable ? 'พร้อมใช้งาน' : 'ไม่พร้อมใช้งาน')}</strong><small>{selectedProvider?.reason || 'ระบบยังไม่มีข้อมูลสถานะผู้ให้บริการ'}</small></div>
       </div>
 
       <div className="ai-layout">
         <section className="admin-card">
-          <div className="section-heading"><div><h2>Runtime provider settings</h2><p>Endpoints and credentials remain server-managed.</p></div><Badge tone={selectedProvider?.enabled ? 'success' : 'warning'}>{statusLabel[selectedProvider?.status] || 'Unavailable'}</Badge></div>
+          <div className="section-heading"><div><h2>ตั้งค่าผู้ให้บริการ</h2><p>ที่อยู่ระบบและข้อมูลลับจัดการโดยเซิร์ฟเวอร์</p></div><Badge tone={selectedProvider?.enabled ? 'success' : 'warning'}>{statusLabel[selectedProvider?.status] || 'ไม่พร้อมใช้งาน'}</Badge></div>
           <form onSubmit={(event) => { event.preventDefault(); action(false); }}>
-            <label>AI provider
+            <label>ผู้ให้บริการ AI
               <select value={config.provider} disabled={busy} onChange={(event) => {
                 const next = catalog.providers.find((provider) => provider.id === event.target.value);
                 setConfig({ ...config, provider: next.id, model: next.models?.[0] || '' });
                 setMessage('');
               }}>
                 {catalog.providers.map((provider) => <option key={provider.id} value={provider.id}>
-                  {provider.label} · {statusLabel[provider.status] || (provider.enabled ? 'Available' : 'Restricted')}
+                  {provider.label} · {statusLabel[provider.status] || (provider.enabled ? 'พร้อมใช้งาน' : 'จำกัดการใช้งาน')}
                 </option>)}
               </select>
             </label>
-            <label>Approved model / deployment
+            <label>โมเดลหรือ deployment ที่อนุญาต
               <select value={config.model || ''} disabled={busy || !selectedProvider?.models?.length} onChange={(event) => setConfig({ ...config, model: event.target.value })}>
-                {!selectedProvider?.models?.length && <option value="">No deployment in server allowlist</option>}
+                {!selectedProvider?.models?.length && <option value="">ไม่มี deployment นี้ในรายการที่เซิร์ฟเวอร์อนุญาต</option>}
                 {selectedProvider?.models?.map((model) => <option key={model} value={model}>{model}</option>)}
               </select>
             </label>
-            <label>Request timeout (5–180 seconds)<input type="number" min="5" max="180" required value={config.timeout_seconds} disabled={busy} onChange={(event) => setConfig({ ...config, timeout_seconds: event.target.value })} /></label>
-            <div className="field-readonly"><span>Confidence threshold</span><strong>Location-specific · rulebook policy</strong><small>The existing deterministic location mapping configuration owns this threshold.</small></div>
-            <div className="field-readonly"><span>Last updated</span><strong>{history[0]?.created_at || (preview ? 'Preview only · not available' : 'Not available')}</strong></div>
-            {!selectedProvider?.enabled && <div className="admin-notice warning-notice"><strong>{statusLabel[selectedProvider?.status] || 'Restricted'}:</strong> {selectedProvider?.reason || 'The provider is not authorized by server policy.'} Provider selection does not grant inference approval. Saving and connection tests remain blocked until the backend reports this provider as available.</div>}
+            <label>เวลารอคำตอบ (5–180 วินาที)<input type="number" min="5" max="180" required value={config.timeout_seconds} disabled={busy} onChange={(event) => setConfig({ ...config, timeout_seconds: event.target.value })} /></label>
+            <div className="field-readonly"><span>เกณฑ์ความมั่นใจ</span><strong>กำหนดแยกตามชุดกฎของสถานที่</strong><small>เกณฑ์นี้อยู่ในการตั้งค่าการคัดแยกของแต่ละสถานที่</small></div>
+            <div className="field-readonly"><span>ปรับปรุงล่าสุด</span><strong>{history[0]?.created_at || 'ไม่มีข้อมูล'}</strong></div>
+            {!selectedProvider?.enabled && <div className="admin-notice warning-notice"><strong>{statusLabel[selectedProvider?.status] || 'จำกัดการใช้งาน'}:</strong> {selectedProvider?.reason || 'ผู้ให้บริการนี้ยังไม่ได้รับอนุญาตจากระบบ'} การเลือกผู้ให้บริการไม่ได้เป็นการอนุมัติให้ประมวลผล ระบบจะเปิดให้บันทึกและทดสอบเมื่อเซิร์ฟเวอร์อนุญาตแล้ว</div>}
             <div className="dialog-actions">
-              <button type="button" disabled={busy} onClick={() => load().catch((error) => setMessage(error.message))}>Reload saved configuration</button>
-              <button type="button" disabled={busy || preview || !usable} onClick={() => action(true)}>Test connection (no images)</button>
-              <button type="submit" className="primary" disabled={busy || preview || !usable || !config.model}>Save configuration</button>
+              <button type="button" disabled={busy} onClick={() => load().catch((error) => setMessage(error.message))}>โหลดค่าที่บันทึกไว้อีกครั้ง</button>
+              <button type="button" disabled={busy || !usable} onClick={() => action(true)}>ทดสอบการเชื่อมต่อ (ไม่ส่งภาพ)</button>
+              <button type="submit" className="primary" disabled={busy || !usable || !config.model}>บันทึกการตั้งค่า</button>
             </div>
-            <p className="helper">Changing an approved provider/model is persisted by the existing versioned API. Runtime routing reads saved settings per request; no image is sent by Test Connection. There is no automatic provider fallback.</p>
-            {preview && <p className="helper">Preview only. No provider API, protected configuration API, or inference request was made.</p>}
+            <p className="helper">ระบบบันทึกการเปลี่ยนแปลงเป็นฉบับ การทดสอบนี้ไม่ส่งภาพ และระบบจะไม่สลับผู้ให้บริการเอง</p>
           </form>
         </section>
 
         <section className="admin-card">
-          <h2>Provider registry & approval</h2>
-          <p>Provider selection is separate from permission to run inference.</p>
+          <h2>รายการผู้ให้บริการและสิทธิ์ใช้งาน</h2>
+          <p>การเลือกผู้ให้บริการแยกจากสิทธิ์ประมวลผล</p>
           {catalog.providers.map((provider) => <div key={provider.id} className="provider-row">
-            <div><strong>{provider.label}</strong><small>{provider.models?.length ? provider.models.join(', ') : 'No model/deployment in the server catalog'}</small><small>{provider.reason}</small></div>
-            <Badge tone={provider.enabled ? 'success' : 'warning'}>{statusLabel[provider.status] || (provider.enabled ? 'Available' : 'Restricted')}</Badge>
+            <div><strong>{provider.label}</strong><small>{provider.models?.length ? provider.models.join(', ') : 'ไม่มีโมเดลหรือ deployment ในรายการของเซิร์ฟเวอร์'}</small><small>{provider.reason}</small></div>
+            <Badge tone={provider.enabled ? 'success' : 'warning'}>{statusLabel[provider.status] || (provider.enabled ? 'พร้อมใช้งาน' : 'จำกัดการใช้งาน')}</Badge>
           </div>)}
-          <div className="admin-notice subtle"><strong>Azure OpenAI requirements:</strong> the server must define an Azure deployment allowlist, explicitly enable inference approval, and provide an HTTPS endpoint plus a server-side API key (or secret file). Deployment IDs and credentials are never inferred or exposed here.</div>
+          <div className="admin-notice subtle"><strong>เงื่อนไข Azure OpenAI:</strong> เซิร์ฟเวอร์ต้องกำหนด deployment ที่อนุญาต เปิดสิทธิ์ประมวลผล และตั้งค่า HTTPS endpoint กับ API key ฝั่งเซิร์ฟเวอร์ หน้านี้จะไม่เปิดเผย endpoint หรือข้อมูลลับ</div>
         </section>
       </div>
 
-      {!preview && <section className="admin-card no-pad"><div className="section-heading padded"><div><h2>Configuration activity</h2><p>Server-reported changes and connection checks</p></div><Badge>Audit-backed</Badge></div>{history.length ? <div className="table-scroll"><table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Version</th><th>Action</th></tr></thead><tbody>{history.map((row) => <tr key={row.id}><td>{row.created_at}</td><td>{row.actor}</td><td>{row.version}</td><td>{row.action}</td></tr>)}</tbody></table></div> : <Empty title="No configuration activity">No records were returned.</Empty>}</section>}
-    </> : <Empty title="Configuration unavailable">{message || 'The server configuration could not be loaded.'}</Empty>}
+      <section className="admin-card no-pad"><div className="section-heading padded"><div><h2>ประวัติการเปลี่ยนแปลง</h2><p>รายการแก้ไขและทดสอบการเชื่อมต่อ</p></div><Badge>มีบันทึกตรวจสอบ</Badge></div>{history.length ? <AuditTable items={history} /> : <Empty title="ยังไม่มีรายการเปลี่ยนแปลง">ไม่พบรายการ</Empty>}</section>
+    </> : <Empty title="ไม่สามารถโหลดการตั้งค่า">{message || 'ไม่สามารถโหลดการตั้งค่าจากเซิร์ฟเวอร์ได้'}</Empty>}
   </>;
 }

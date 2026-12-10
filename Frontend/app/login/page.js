@@ -1,11 +1,21 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import styles from './login.module.css';
 
 export default function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get('error');
+    const messages = {
+      unauthorized: 'ไม่สามารถยืนยันข้อมูลบัญชีบริษัทได้ กรุณาติดต่อผู้ดูแลระบบ',
+      invalid_state: 'เซสชันเข้าสู่ระบบไม่ถูกต้องหรือหมดอายุ กรุณาเริ่มเข้าสู่ระบบจากหน้านี้อีกครั้ง',
+      signin_failed: 'เข้าสู่ระบบไม่สำเร็จ กรุณาเริ่มจากหน้านี้ ไม่ใช่เปิด URL callback โดยตรง',
+      signin_unavailable: 'ระบบเข้าสู่ระบบบริษัทยังไม่พร้อม กรุณาติดต่อผู้ดูแล',
+    };
+    if (messages[reason]) setError(messages[reason]);
+  }, []);
   async function signIn() {
     setBusy(true); setError('');
     try {
@@ -15,23 +25,23 @@ export default function LoginPage() {
         signal: AbortSignal.timeout(15000),
       });
       const body = await response.json();
-      if (!response.ok) throw new Error('Corporate sign-in is unavailable. Please contact your administrator.');
+      if (!response.ok) throw new Error('ระบบเข้าสู่ระบบบัญชีบริษัทยังไม่พร้อม กรุณาติดต่อผู้ดูแลระบบ');
       // Only the reviewed backend adapter may supply this server-owned URL.
       const target = new URL(body.authorization_url);
-      if (target.protocol !== 'https:' || target.username || target.password || target.hash) throw new Error('Invalid authorization response.');
+      if (target.protocol !== 'https:' || target.username || target.password || target.hash) throw new Error('ได้รับข้อมูลยืนยันตัวตนไม่ถูกต้อง กรุณาลองอีกครั้ง');
       window.location.assign(target.href);
     } catch {
-      setError('Corporate sign-in is unavailable. Please contact your administrator.');
+      setError('ระบบเข้าสู่ระบบบัญชีบริษัทยังไม่พร้อม กรุณาติดต่อผู้ดูแลระบบ');
       setBusy(false);
     }
   }
-  return <main className={styles.portal}>
+  return <main className={`${styles.portal} admin-interactive`}>
     <section className={styles.card} aria-labelledby="portal-title">
       <Image src="/Logo.png" alt="EcoAICle" width={220} height={100} className={styles.logo} priority />
-      <h1 id="portal-title">Administration Portal</h1>
-      <p>Sign in with your corporate account to continue.</p>
+      <h1 id="portal-title">เข้าสู่ระบบผู้ดูแล</h1>
+      <p>เข้าสู่ Back Office ด้วยบัญชีบริษัท เพื่อจัดการระบบและดูประวัติการสแกน</p>
       <button type="button" onClick={signIn} disabled={busy} aria-busy={busy}>
-        {busy ? 'Connecting to Corporate SSO…' : 'Sign in with Corporate SSO'}
+        {busy ? 'กำลังเชื่อมต่อระบบบัญชีบริษัท…' : 'เข้าสู่ระบบด้วยบัญชีบริษัท'}
       </button>
       {error && <p role="alert" className={styles.error}>{error}</p>}
     </section>

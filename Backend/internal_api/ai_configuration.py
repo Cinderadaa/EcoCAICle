@@ -102,10 +102,13 @@ def current() -> AISettings:
 def initialize() -> None:
     provider = os.environ.get("QWEN_PROVIDER", "litellm").strip().lower()
     model = os.environ.get("QWEN_MODEL", "qwen3.8:27b").strip() or "qwen3.8:27b"
+    raw_timeout = os.environ.get("QWEN_TIMEOUT_SECONDS", "60")
     try:
-        timeout = max(5, min(180, int(os.environ.get("QWEN_TIMEOUT_SECONDS", "60"))))
-    except ValueError:
-        timeout = 60
+        timeout = int(raw_timeout)
+    except ValueError as exc:
+        raise ValueError("QWEN_TIMEOUT_SECONDS must be an integer from 5 to 180") from exc
+    if not 5 <= timeout <= 180:
+        raise ValueError("QWEN_TIMEOUT_SECONDS must be an integer from 5 to 180")
     connection = connect_database()
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -121,7 +124,7 @@ def initialize() -> None:
     current()  # Fail closed if an operator removed the persisted selection from the catalog.
 
 
-def save(provider: str, model: str, timeout_seconds: int, expected_version: int, actor: str) -> AISettings:
+def save(provider: str, model: str, timeout_seconds: int, expected_version: int, actor: str, actor_display: str | None = None) -> AISettings:
     validate(provider, model, timeout_seconds)
     from .provider_router import ensure_inference_allowed
     ensure_inference_allowed(AISettings(expected_version, provider, model, timeout_seconds))
@@ -135,6 +138,7 @@ def save(provider: str, model: str, timeout_seconds: int, expected_version: int,
         connection.execute("INSERT INTO ai_configuration(version,provider,model,timeout_seconds,actor) VALUES (?,?,?,?,?)",
                            (*asdict(settings).values(), actor))
         detail = {"previous": {k: previous[k] for k in ("version", "provider", "model", "timeout_seconds")}, "new": asdict(settings)}
+        if actor_display: detail["actor_display"] = str(actor_display)[:200]
         connection.execute("INSERT INTO configuration_audit(version,actor,action,detail_json) VALUES (?,?,'update',?)",
                            (settings.version, actor, json.dumps(detail)))
         connection.commit()
@@ -146,13 +150,17 @@ def save(provider: str, model: str, timeout_seconds: int, expected_version: int,
 def history(limit: int, offset: int) -> dict:
     connection = connect_database()
     try:
-        rows = connection.execute("SELECT * FROM configuration_audit ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)).fetchall()
-        return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset}
+        rows = connection.execute("SELECT id,version,actor,action,detail_json,resource_type,resource_id,created_at FROM configuration_audit WHERE resource_type='ai_configuration' ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+        from .back_office_config import _safe_audit_detail
+        items=[]
+        for row in rows:
+            item=dict(row); item["details"]=_safe_audit_detail(item.pop("detail_json")); items.append(item)
+        return {"items": items, "limit": limit, "offset": offset}
     finally:
         connection.close()
 
 
-def test_connection(provider: str, model: str, timeout_seconds: int, actor: str, ssl_context=None) -> dict:
+def test_connection(provider: str, model: str, timeout_seconds: int, actor: str, ssl_context=None, actor_display: str | None = None) -> dict:
     """Explicit operator action only: metadata GET, never inference/image transmission."""
     validate(provider, model, timeout_seconds)
     if provider == "azure_openai":
@@ -161,11 +169,11 @@ def test_connection(provider: str, model: str, timeout_seconds: int, actor: str,
             client = azure_client(AISettings(0, provider, model, timeout_seconds), health_check=True)
             ok = client.check_connection()
         except ProviderBlocked as exc:
-            _audit_connection(provider, model, actor, False, exc.code)
+            _audit_connection(provider, model, actor, False, exc.code, actor_display)
             raise
         except Exception:
             ok = False
-        _audit_connection(provider, model, actor, ok)
+        _audit_connection(provider, model, actor, ok, actor_display=actor_display)
         return {"ok": ok, "provider": provider, "model": model,
                 "message": "Synthetic text-only Azure deployment check succeeded; no image sent." if ok
                 else "Azure text-only connection could not be verified; no image sent."}
@@ -201,13 +209,14 @@ def test_connection(provider: str, model: str, timeout_seconds: int, actor: str,
     except Exception:
         # Never expose URL, credentials, response bodies or raw transport errors.
         ok = False
-    _audit_connection(provider, model, actor, ok)
+    _audit_connection(provider, model, actor, ok, actor_display=actor_display)
     return {"ok": ok, "provider": provider, "model": model,
             "message": "Approved model is listed by the provider." if ok else "Connection/model availability could not be verified. No inference was performed."}
 
 
-def _audit_connection(provider: str, model: str, actor: str, ok: bool, blocked_reason: str | None = None) -> None:
+def _audit_connection(provider: str, model: str, actor: str, ok: bool, blocked_reason: str | None = None, actor_display: str | None = None) -> None:
     detail = dict(provider=provider, model=model, ok=ok)
+    if actor_display: detail["actor_display"] = str(actor_display)[:200]
     if blocked_reason:
         detail["blocked_reason"] = blocked_reason
     connection = connect_database()

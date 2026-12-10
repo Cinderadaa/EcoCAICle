@@ -45,7 +45,6 @@ export async function POST(req: Request) {
     requestId,
     resetCycleId,
     timeoutMs: PROXY_TIMEOUT_MS,
-    mockClassification: process.env.NEXT_PUBLIC_USE_MOCK_CLASSIFICATION === "true",
   });
 
   try {

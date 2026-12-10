@@ -270,6 +270,53 @@ def _validate_object_name_overrides(
     return tuple(overrides)
 
 
+def _validate_custom_rule(raw_rule: Mapping[str, Any], *, index: int, bins: Mapping[str, BinDefinition]) -> dict[str, Any]:
+    prefix = f"mapping_rulebook.ordered_rules[{index}]"
+    identifier = _non_empty_string(raw_rule.get("id"), f"{prefix}.id")
+    if not re.fullmatch(r"custom_[A-Za-z0-9_-]{1,56}", identifier):
+        raise MappingConfigError(f"{prefix}.id must use the custom_ prefix")
+    conditions = raw_rule.get("conditions")
+    if not isinstance(conditions, Mapping) or not conditions:
+        raise MappingConfigError(f"{prefix}.conditions must be a non-empty object")
+    normalized: dict[str, Any] = {}
+    list_enums = {
+        "waste_categories": (normalize_waste_category, SUPPORTED_WASTE_CATEGORIES - {"unknown", "hazardous", "infectious", "ewaste"}),
+        "material_subtypes": (normalize_material_subtype, SUPPORTED_MATERIAL_SUBTYPES - {"unknown", "medicine_blister_pack", "hazardous", "infectious", "e_waste"}),
+        "visible_conditions": (normalize_visible_condition, SUPPORTED_VISIBLE_CONDITIONS),
+        "medicine_remaining_values": (str, {"empty"}),
+    }
+    for key, (normalizer, allowed) in list_enums.items():
+        values = conditions.get(key)
+        if values is not None:
+            if not isinstance(values, list) or not values:
+                raise MappingConfigError(f"{prefix}.conditions.{key} must be a non-empty array")
+            result = [normalizer(value) for value in values]
+            if any(value not in allowed for value in result) or len(set(result)) != len(result):
+                raise MappingConfigError(f"{prefix}.conditions.{key} contains unsupported or duplicate values")
+            normalized[key] = result
+    for key in ("has_food_scraps", "has_liquid"):
+        if key in conditions:
+            normalized[key] = _boolean(conditions[key], f"{prefix}.conditions.{key}")
+    if "minimum_confidence" in conditions:
+        threshold = _finite_number(conditions["minimum_confidence"], f"{prefix}.conditions.minimum_confidence")
+        if not 0 <= threshold <= 1:
+            raise MappingConfigError(f"{prefix}.conditions.minimum_confidence must be between 0 and 1")
+        normalized["minimum_confidence"] = threshold
+    if "eligible_object_names_th" in conditions:
+        names = conditions["eligible_object_names_th"]
+        if not isinstance(names, list) or not names:
+            raise MappingConfigError(f"{prefix}.conditions.eligible_object_names_th must be a non-empty array")
+        normalized["eligible_object_names_th"] = [normalize_object_name_th(_non_empty_string(v, f"{prefix}.conditions.eligible_object_names_th")) for v in names]
+    if not normalized:
+        raise MappingConfigError(f"{prefix}.conditions must contain a supported condition")
+    bin_id = _non_empty_string(raw_rule.get("bin_id"), f"{prefix}.bin_id")
+    if bin_id not in bins or not bins[bin_id].enabled:
+        raise MappingConfigError(f"{prefix}.bin_id must reference an enabled bin")
+    return {"id": identifier, "rule_type": "custom", "conditions": normalized,
+            "bin_id": bin_id, "mapping_reason": _non_empty_string(raw_rule.get("mapping_reason", identifier), f"{prefix}.mapping_reason"),
+            "requires_preparation_path_when_contaminated": _boolean(raw_rule.get("requires_preparation_path_when_contaminated", False), f"{prefix}.requires_preparation_path_when_contaminated")}
+
+
 def _validate_mapping_rulebook(
     raw_rulebook: object,
     *,
@@ -326,7 +373,8 @@ def _validate_mapping_rulebook(
     if not isinstance(raw_rules, list) or not raw_rules:
         raise MappingConfigError("mapping_rulebook.ordered_rules must be a non-empty array")
 
-    expected_ids = ["medicine_blister_hazardous", "medicine_blister_empty", "infectious", "hazardous", "e_waste", "clean_recyclable_material", "rdf_fuel", "fallback"]
+    expected_prefix = ["medicine_blister_hazardous", "medicine_blister_empty", "infectious", "hazardous", "e_waste"]
+    expected_suffix = ["clean_recyclable_material", "rdf_fuel", "fallback"]
     rules: list[dict[str, Any]] = []
     for index, raw_rule in enumerate(raw_rules):
         prefix = f"mapping_rulebook.ordered_rules[{index}]"
@@ -334,8 +382,9 @@ def _validate_mapping_rulebook(
             raise MappingConfigError(f"{prefix} must be an object")
         rule = dict(raw_rule)
         rule_id = _non_empty_string(rule.get("id"), f"{prefix}.id")
-        if index >= len(expected_ids) or rule_id != expected_ids[index]:
-            raise MappingConfigError("mapping_rulebook rules are missing or out of priority order")
+        if rule.get("rule_type") == "custom" or rule_id.startswith("custom_"):
+            rules.append(_validate_custom_rule(rule, index=index, bins=bins))
+            continue
         rule["mapping_reason"] = _non_empty_string(rule.get("mapping_reason"), f"{prefix}.mapping_reason")
         if rule.get("bin_id") is not None:
             bin_id = _non_empty_string(rule.get("bin_id"), f"{prefix}.bin_id")
@@ -491,8 +540,16 @@ def _validate_mapping_rulebook(
             rule["mapping_reason_by_material_subtype"] = normalized_reasons
         rules.append(rule)
 
-    if len(rules) != len(expected_ids) or rules[-1].get("id") != "fallback":
-        raise MappingConfigError("mapping_rulebook must define all required priority rules and a final fallback")
+    ids = [rule["id"] for rule in rules]
+    if len(ids) != len(set(ids)):
+        raise MappingConfigError("mapping_rulebook rule identifiers must be unique")
+    if ids[:len(expected_prefix)] != expected_prefix:
+        raise MappingConfigError("medicine, infectious, hazardous and electronic-waste safety rules must remain first")
+    if ids[-len(expected_suffix):] != expected_suffix:
+        raise MappingConfigError("clean recyclable, RDF and fallback engine rules must remain last and in order")
+    custom_ids = ids[len(expected_prefix):-len(expected_suffix)]
+    if any(not value.startswith("custom_") for value in custom_ids):
+        raise MappingConfigError("only custom rules may be placed between safety rules and built-in material rules")
     rdf_rule = next(rule for rule in rules if rule.get("id") == "rdf_fuel")
     forbidden_rdf_subtypes = {"pet_bottle", "stretch_plastic", "paper", "cardboard", "glass", "metal", "e_waste", "hazardous", "infectious"}
     if location_id != "ICT-001":

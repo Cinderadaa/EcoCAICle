@@ -1,25 +1,47 @@
 # EcoAICle
 
-EcoAICle is a Next.js waste-sorting kiosk and Back Office, backed by a FastAPI classification service. The active Azure OpenAI integration reuses the shared classification pipeline and deterministic location `MappingService`; the Azure-only POC snapshot remains isolated for reference and does not replace the active application.
+EcoAICle is a camera-based waste-sorting kiosk and corporate Back Office. A Next.js application proxies images to FastAPI; Qwen/LiteLLM or approval-gated Azure OpenAI classifies the object, and a deterministic location rulebook chooses the physical bin. SQLite holds configuration, sessions, and relational scan records; private filesystem storage holds original images and JSONL history/reviews.
 
-## Repository layout
+## Documentation
 
-- `Frontend/` — active kiosk, Back Office, API proxies, and frontend tests.
-- `Backend/internal_api/` — active FastAPI application, provider routing/policy, configuration, and backend tests.
-- `Backend/Dockerfile` and `Backend/requirements.txt` — active backend image definition and dependencies.
-- `Frontend/azure-poc/` — isolated Azure POC frontend snapshot.
-- `Backend/azure-poc/internal_api/` — isolated Azure POC backend snapshot and POC tests.
-- `Backend/azure-poc/docs/` — POC plans and deployment notes.
-- `docker-compose.yml` — active application stack.
-- `Backend/azure-poc/docker-compose.azure-poc.yml` — isolated POC stack; use only when explicitly testing the POC.
+Start with the **[technical documentation index](docs/README.md)**.
 
-The POC snapshot is not imported by the active app. Active Azure provider code is in `Backend/azure_openai.py`, `Backend/provider_router.py`, and `Backend/provider_policy.py`; active UI is in `Frontend/app/back-office/`.
+- [Developer setup](docs/onboarding.md)
+- [Architecture and data flow](docs/architecture.md)
+- [Frontend](docs/frontend.md) · [Backend](docs/backend.md) · [API contracts](docs/api-contract.md)
+- [Database and persistence](docs/database.md)
+- [AI providers](docs/ai-providers.md) · [Mapping and rulebooks](docs/mapping.md)
+- [Corporate SSO/OAuth and security](docs/authentication-security.md)
+- [Configuration reference](docs/configuration.md)
+- [Deployment and operations](docs/deployment.md)
+- [Testing and troubleshooting](docs/testing-troubleshooting.md)
+- [Known limitations and handoff checklist](docs/handoff.md)
+- [Documentation provenance and historical evidence](docs/provenance.md)
 
-## Local validation
+Documentation describes verified **working-tree source**, not a verified running production environment. External AI serving, corporate identity registration, Nginx/TLS, Jenkins/Harbor policy, and Infisical provisioning require infrastructure-owner confirmation.
 
-```bash
-PYTHONPATH=Backend .venv/bin/python -m unittest discover -s Backend/internal_api/tests -p 'test_*.py'
-cd Frontend && npm test && npm run build
+## Repository
+
+| Path | Purpose |
+|---|---|
+| `Frontend/` | Next.js App Router kiosk, Back Office, server-side proxies |
+| `Backend/internal_api/` | FastAPI, provider policy, mapping, authentication, storage |
+| `Backend/internal_api/schema/` | SQLite migrations v1–v4 |
+| `tests/` | Isolated backend/frontend tests, E2E, evaluation helpers |
+| `examples/` | Non-runtime sample location configuration |
+| `ci/`, `Build-jenkinsfile`, `Deploy-Jenkinsfile` | Release tooling and gated deployment |
+| `docker-compose.yml` | Two-service application stack; no AI model server |
+| `docs/` | Current handoff guides and explicitly historical documents |
+
+## Quick validation
+
+After [installing dependencies](docs/onboarding.md):
+
+```sh
+PYTHONPATH=Backend .venv/bin/python tests/backend/run_tests.py --suite all
+corepack pnpm --dir Frontend test
+corepack pnpm --dir Frontend build
+.venv/bin/python tests/frontend/run_e2e.py
 ```
 
-The active Docker Compose file builds the main application from `Backend/` and `Frontend/`. POC credentials belong in the ignored root `.env.azure-poc`; never commit environment files or credentials.
+Use only isolated test data. Keep local configuration in the ignored root `.env`; never commit it or print resolved secret-bearing configuration. Production deployment is approval-gated; setup and validation do not authorize deployment.

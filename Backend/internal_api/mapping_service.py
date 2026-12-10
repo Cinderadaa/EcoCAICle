@@ -207,22 +207,6 @@ class MappingService:
             )
             return self._bin_one_fallback(classification_status, mapping_reason=reason)
 
-        # ICT-001 accepts plastic-family material routes only when the item is
-        # visibly clean and dry. Contaminated or unknown-condition plastic must
-        # never reach the recyclable or RDF rules, even when a prep flow exists.
-        if (
-            self.config.location_id == "ICT-001"
-            and normalized_category in {"plastic", "pet_bottle"}
-            and normalized_condition != "clean_dry"
-        ):
-            fallback_rule = rulebook_rules[-1] if rulebook_rules else {}
-            reason = self._fallback_reason(
-                fallback_rule,
-                classification_status=classification_status,
-                visible_condition=normalized_condition,
-            )
-            return self._bin_one_fallback(classification_status, mapping_reason=reason)
-
         if not rulebook_rules:
             # The legacy plastic category mapping is retained in configuration
             # for compatibility, but category alone cannot identify a plastic
@@ -240,6 +224,25 @@ class MappingService:
         normalized_name = normalize_object_name_th(object_name_th)
         for rule in rulebook_rules:
             rule_id = rule.get("id")
+            if rule.get("rule_type") == "custom":
+                conditions = rule["conditions"]
+                checks = (("waste_categories", normalized_category), ("material_subtypes", normalized_subtype),
+                          ("visible_conditions", normalized_condition), ("medicine_remaining_values", normalized_medicine_remaining))
+                if any(key in conditions and value not in conditions[key] for key, value in checks):
+                    continue
+                if any(key in conditions and conditions[key] is not value for key, value in (("has_food_scraps", has_food_scraps), ("has_liquid", has_liquid))):
+                    continue
+                minimum = conditions.get("minimum_confidence")
+                if minimum is not None and (normalized_confidence is None or normalized_confidence < minimum):
+                    continue
+                if "eligible_object_names_th" in conditions and normalized_name not in conditions["eligible_object_names_th"]:
+                    continue
+                contaminated = normalized_condition == "food_or_liquid_contaminated" or has_food_scraps or has_liquid
+                if contaminated and (rule["requires_preparation_path_when_contaminated"] is not True or not self._has_preparation_path(
+                    normalized_category, has_food_scraps=has_food_scraps, has_liquid=has_liquid, visible_condition=normalized_condition
+                )):
+                    continue
+                return self._confirmed(rule["bin_id"], mapping_reason=rule["mapping_reason"], mapping_rule_name=rule_id)
             if rule_id == "fallback":
                 reason = self._fallback_reason(
                     rule,

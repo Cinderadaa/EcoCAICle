@@ -95,6 +95,14 @@ temp/
 Frontend/.next/
 Frontend/.next-dev/
 Frontend/node_modules/
+Frontend/playwright-report/
+Frontend/test-results/
+Frontend/screenshots/
+Frontend/Frontend/
+Frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+/test-artifacts/
+coverage/
 
 # Python environments
 Backend/.venv/
@@ -105,10 +113,13 @@ Backend/azure-poc/internal_api/.venv/
 .env.local
 Frontend/.env.local
 
-# Backend test image fixtures (kept under the active backend package)
-!Backend/internal_api/tests/
-!Backend/internal_api/tests/fixtures/
-!Backend/internal_api/tests/fixtures/*.jpg
+# Test fixture images are source-controlled under tests.
+!tests/
+!tests/**/
+!tests/**/*.jpg
+!tests/**/*.jpeg
+!tests/**/*.png
+!tests/**/*.webp
 
 # Local derived error-analysis artifacts
 /derived/error_analysis_2026-11-06/
