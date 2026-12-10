@@ -7,9 +7,9 @@ pipeline {
         timeout(time: 90, unit: 'MINUTES')
     }
     parameters {
-        string(name: 'RELEASE_REPOSITORY', defaultValue: '', description: 'Exact owner-approved GitLab project HTTPS URL (no credentials).')
-        string(name: 'IMAGE_REPOSITORY', defaultValue: '', description: 'Owner-approved immutable Harbor namespace.')
-        string(name: 'PROTECTED_RELEASE_BRANCH', defaultValue: '', description: 'Owner-confirmed protected release branch.')
+        string(name: 'RELEASE_REPOSITORY', defaultValue: 'https://git.boonrawd.co.th/boonrawd-domain/brb_ecocaicle_v2/ecocaicle-v.3.git', description: 'Exact owner-approved GitLab project HTTPS URL (no credentials).')
+        string(name: 'IMAGE_REPOSITORY', defaultValue: 'ict-harbor.boonrawd.co.th/rd/', description: 'Owner-approved immutable Harbor namespace.')
+        string(name: 'PROTECTED_RELEASE_BRANCH', defaultValue: '/main', description: 'Owner-confirmed protected release branch.')
         string(name: 'HARBOR_CREDENTIALS_ID', defaultValue: '', description: 'Jenkins push credential for the approved Harbor project.')
     }
     environment {
