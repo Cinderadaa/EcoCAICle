@@ -99,8 +99,8 @@ function ScanImage({ requestId, alt, className, kind, loading = 'lazy', src = im
 }
 
 function ScanChips({ scan }) {
-  const chips = getScanStatusChips(scan);
-  return <div className={styles.chips}>{chips.map(([label, tone], index) => <span className={`${styles.chip} ${styles[tone]}`} key={`${label}-${index}`}>{label}</span>)}</div>;
+  const chips = getScanStatusChips(scan);const thai={success:'สำเร็จ',confirmed:'ยืนยันผลแล้ว',unknown:'ไม่ทราบผล',fallback:'ใช้ถังสำรอง',infectious_safety_override:'จัดการตามนโยบายขยะติดเชื้อ', 'infectious safety override':'จัดการตามนโยบายขยะติดเชื้อ',low_confidence:'ความมั่นใจต่ำ','low confidence':'ความมั่นใจต่ำ','glass / PET review':'ตรวจแก้ว / PET',missing_mapping:'ไม่พบถังปลายทาง',api_error:'ระบบขัดข้อง'};
+  return <div className={styles.chips}>{chips.map(([label, tone], index) => <span className={`${styles.chip} ${styles[tone]}`} key={`${label}-${index}`}>{thai[label]||label}</span>)}</div>;
 }
 
 function PocPanel({ summary }) {
@@ -219,32 +219,32 @@ export default function ScanHistory() {
   }
 
   return (
-    <div className={styles.scrollArea} tabIndex={0} aria-label="Scan History page">
+    <div className={styles.scrollArea} tabIndex={0} aria-label="หน้าประวัติการคัดแยก">
     <section className={styles.page}>
       <header className={styles.header}>
-        <div><p className={styles.eyebrow}>INTERNAL · READ ONLY</p><h1>Scan History</h1><p>รายการสแกนล่าสุดจาก persistent storage · โหลดครั้งละ 20 รายการ</p></div>
+        <div><p className={styles.eyebrow}>ข้อมูลภายใน · ดูอย่างเดียว</p><h1>ประวัติการคัดแยก</h1><p>รายการล่าสุดจากฐานข้อมูล · โหลดครั้งละ 20 รายการ</p></div>
         <button type="button" className={styles.refresh} onClick={() => loadScans()} disabled={loading || loadingMore}>รีเฟรช</button>
       </header>
 
       <div className={styles.filters} aria-label="ตัวกรองรายการสแกน">
-        <label>ชุดข้อมูล<select value={filters.dataset} onChange={(event) => changeFilter('dataset', event.target.value)}><option value="">Scan ปัจจุบัน</option><option value="poc">POC historical verified</option></select></label>
+        <label>ชุดข้อมูล<select value={filters.dataset} onChange={(event) => changeFilter('dataset', event.target.value)}><option value="">รายการปัจจุบัน</option><option value="poc">ข้อมูลย้อนหลังที่ตรวจสอบแล้ว (POC)</option></select></label>
         {pocMode && <label>ประเภทข้อมูล POC<select value={filters.ground_truth_source} onChange={(event) => changeFilter('ground_truth_source', event.target.value)}><option value="">ทั้งหมด</option>{POC_GROUND_TRUTH_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
-        {!pocMode && <label>สถานะ<select value={filters.status} onChange={(event) => changeFilter('status', event.target.value)}><option value="">ทั้งหมด</option><option value="success">success</option><option value="unknown">unknown</option><option value="missing_mapping">missing_mapping</option><option value="api_error">api_error</option></select></label>}
+        {!pocMode && <label>สถานะ<select value={filters.status} onChange={(event) => changeFilter('status', event.target.value)}><option value="">ทั้งหมด</option><option value="success">สำเร็จ</option><option value="unknown">ไม่ทราบผล</option><option value="missing_mapping">ไม่พบถังปลายทาง</option><option value="api_error">ระบบขัดข้อง</option></select></label>}
         <label>ประเภทขยะ<select value={filters.waste_category} onChange={(event) => changeFilter('waste_category', event.target.value)}><option value="">ทั้งหมด</option>{CATEGORIES.map((category) => <option key={category} value={category}>{CATEGORY_NAMES[category]} ({category})</option>)}</select></label>
         <label>ถังหมายเลข<select value={filters.bin_number} onChange={(event) => changeFilter('bin_number', event.target.value)}><option value="">ทั้งหมด</option>{binOptions.map((number) => <option key={number} value={number}>ถัง {number}</option>)}</select></label>
-        {!pocMode && <label className={styles.check}><input type="checkbox" checked={filters.needs_glass_pet_review} onChange={(event) => changeFilter('needs_glass_pet_review', event.target.checked)} /> ต้องตรวจ glass / PET</label>}
+        {!pocMode && <label className={styles.check}><input type="checkbox" checked={filters.needs_glass_pet_review} onChange={(event) => changeFilter('needs_glass_pet_review', event.target.checked)} /> ตรวจแก้ว / PET</label>}
       </div>
 
       {pocMode && <PocPanel summary={pocSummary} />}
 
       <div className={styles.count} aria-live="polite">{loading ? 'กำลังโหลดรายการสแกน…' : `${scans.length} รายการ จาก ${total} รายการที่ตรงกับตัวกรอง`}</div>
       {error && <div className={styles.error} role="alert">{error}</div>}
-      {loading && scans.length === 0 && <div className={styles.loading} role="status">กำลังอ่านข้อมูลจาก scan storage…</div>}
+      {loading && scans.length === 0 && <div className={styles.loading} role="status">กำลังอ่านข้อมูลจากฐานข้อมูล…</div>}
       {!loading && !error && scans.length === 0 && <div className={styles.empty}>ยังไม่มีรายการสแกนที่ตรงกับตัวกรอง</div>}
 
       <div className={styles.list}>
         {scans.map((scan) => <button type="button" className={styles.row} key={scan.request_id} onClick={() => setSelected(scan)}>
-          <div className={styles.thumb}>{scan.image_available ? <ScanImage requestId={scan.request_id} kind="thumbnail" alt={`Captured ${scan.object_name_th || 'scan'}`} loading="lazy" src={scan.poc ? pocImageUrl(scan.request_id) : undefined} /> : <span>ภาพไม่มี</span>}</div>
+          <div className={styles.thumb}>{scan.image_available ? <ScanImage requestId={scan.request_id} kind="thumbnail" alt={`ภาพที่บันทึก ${scan.object_name_th || 'รายการคัดแยก'}`} loading="lazy" src={scan.poc ? pocImageUrl(scan.request_id) : undefined} /> : <span>ภาพไม่มี</span>}</div>
           <div className={styles.summary}>
             <div className={styles.rowTop}><strong>{scan.object_name_th || 'ไม่ระบุวัตถุ'}</strong><ScanChips scan={scan} /></div>
             {classificationMessage(scan) && <p className={styles.classificationMessage}>{classificationMessage(scan)}</p>}
@@ -265,7 +265,7 @@ export default function ScanHistory() {
 
       {selected && <div className={styles.backdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}>
         <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="scan-detail-title">
-          <header className={styles.modalHeader}><div><p className={styles.eyebrow}>SCAN DETAIL</p><h2 id="scan-detail-title">{selected.object_name_th || selected.request_id}</h2></div><button type="button" aria-label="ปิดรายละเอียด" onClick={() => setSelected(null)}>ปิด</button></header>
+          <header className={styles.modalHeader}><div><p className={styles.eyebrow}>รายละเอียดรายการ</p><h2 id="scan-detail-title">{selected.object_name_th || selected.request_id}</h2></div><button type="button" aria-label="ปิดรายละเอียด" onClick={() => setSelected(null)}>ปิด</button></header>
           {selected.image_available ? <DetailImage key={selected.request_id} scan={selected} /> : <div className={styles.noImage}>ไม่มีภาพสำหรับรายการนี้</div>}
           <ScanChips scan={selected} />
           {selected.poc && <PocDetails poc={selected.poc} />}

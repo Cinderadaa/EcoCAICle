@@ -1,11 +1,14 @@
-import ScanHistory from './scan-history';
-import { notFound } from 'next/navigation';
+import { redirect } from 'next/navigation';
 
 export const dynamic = 'force-dynamic';
 
-export default function ScanHistoryPage() {
-  if (process.env.ECOAICLE_SCAN_HISTORY_ENABLED !== '1') {
-    notFound();
+export default function ScanHistoryPage({ searchParams }) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams || {})) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined) query.append(key, item);
+    }
   }
-  return <ScanHistory />;
+  const suffix = query.toString();
+  redirect(`/back-office/scan-history${suffix ? `?${suffix}` : ''}`);
 }

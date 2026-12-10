@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server.js';
+import { boundedText, sessionHeaders } from '../../../../src/lib/adminProxy.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,10 +39,6 @@ export async function POST(request, context) {
 
 async function proxyReviewRequest(request, context, method) {
   const modelBaseUrl = env('MODEL_BASE_URL', 'http://127.0.0.1:8001');
-  const reviewerToken = env('ECOCAICLE_REVIEWER_TOKEN');
-  if (!reviewerToken) {
-    return errorResponse('reviewer_not_configured', 'Reviewer access is not configured.', 503);
-  }
   const segments = safePathSegments(context?.params?.path);
   if (!segments) {
     return errorResponse('invalid_review_path', 'Invalid reviewer API path.', 400);
@@ -51,15 +48,16 @@ async function proxyReviewRequest(request, context, method) {
   upstream.search = new URL(request.url).search;
 
   try {
-    const headers = new Headers();
-    headers.set('X-Reviewer-Token', reviewerToken);
+    const headers = sessionHeaders(request);
     if (method === 'POST') headers.set('Content-Type', 'application/json');
 
     const response = await fetch(upstream, {
       method,
       headers,
-      body: method === 'POST' ? await request.text() : undefined,
+      body: method === 'POST' ? await boundedText(request, 65536) : undefined,
       cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
 
     const contentType = response.headers.get('content-type') || '';
@@ -80,10 +78,8 @@ async function proxyReviewRequest(request, context, method) {
       },
     });
   } catch (error) {
-    console.error('review proxy error:', {
-      name: error?.name || 'Error',
-      message: error?.message || 'Reviewer service unavailable.',
-    });
+    if (error instanceof RangeError) return errorResponse('request_too_large', 'Request is too large.', 413);
+    console.error('review proxy unavailable');
     return errorResponse('reviewer_unavailable', 'Reviewer service is unavailable.', 502);
   }
 }

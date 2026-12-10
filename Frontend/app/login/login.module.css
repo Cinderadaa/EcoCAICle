@@ -1,0 +1,9 @@
+.portal { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--tt-blue-xlight); }
+.card { width: min(100%, 460px); padding: 40px 28px; display: grid; gap: 24px; text-align: center; background: var(--white); border-radius: var(--radius-lg); box-shadow: 0 12px 40px #151c2e14; }
+.logo { justify-self: center; object-fit: contain; max-width: 100%; }
+.card h1 { font-size: 1.75rem; color: var(--gray-900); }
+.card p { font-size: 1rem; color: var(--gray-700); }
+.card button { padding: 16px; border: 0; border-radius: var(--radius-sm); background: var(--tt-blue); color: var(--white); font: inherit; font-size: 1rem; cursor: pointer !important; }
+.card button:disabled { opacity: .65; cursor: wait !important; }
+.card button:focus-visible { outline: 3px solid var(--tt-blue-dark); outline-offset: 4px; }
+.card .error { color: var(--red-warn); }

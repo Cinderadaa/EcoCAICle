@@ -95,21 +95,31 @@ temp/
 Frontend/.next/
 Frontend/.next-dev/
 Frontend/node_modules/
+Frontend/playwright-report/
+Frontend/test-results/
+Frontend/screenshots/
+Frontend/Frontend/
+Frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+/test-artifacts/
+coverage/
 
-# Python environment
-internal_api/.venv/
+# Python environments
+Backend/.venv/
+Backend/azure-poc/internal_api/.venv/
 
 # Local configuration / secrets
 .env
 .env.local
 Frontend/.env.local
 
-# Reviewer-confirmed PET regression image fixture
-!internal_api/tests/fixtures/
-!internal_api/tests/fixtures/09f5ffc8-9339-4d50-99d7-d7909ce1a0a2.jpg
-!internal_api/tests/fixtures/2b8859ea-f625-4810-bae1-6e832f78a3d9.jpg
-!internal_api/tests/fixtures/cb1e3448-e22a-4216-97bb-5c49ded36bcb.jpg
-!internal_api/tests/fixtures/*.jpg
+# Test fixture images are source-controlled under tests.
+!tests/
+!tests/**/
+!tests/**/*.jpg
+!tests/**/*.jpeg
+!tests/**/*.png
+!tests/**/*.webp
 
 # Local derived error-analysis artifacts
 /derived/error_analysis_2026-11-06/

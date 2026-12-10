@@ -1,0 +1,80 @@
+// Production rollout is intentionally gated on infrastructure-owner approval.
+properties([
+    disableConcurrentBuilds(),
+    parameters([
+        string(name: 'RELEASE_TAG', defaultValue: '', description: 'Exact published b<build>-<full Git SHA> image tag from release.json.'),
+        string(name: 'BACKEND_DIGEST', defaultValue: '', description: 'Published backend sha256 digest from the archived release manifest.'),
+        string(name: 'FRONTEND_DIGEST', defaultValue: '', description: 'Published frontend sha256 digest from the archived release manifest.'),
+        string(name: 'IMAGE_REPOSITORY', defaultValue: '', description: 'Approved Harbor namespace, e.g. registry.example/group.'),
+        string(name: 'DEPLOY_HOST', defaultValue: '', description: 'Owner-confirmed production host.'),
+        string(name: 'DEPLOY_DIRECTORY', defaultValue: '', description: 'Dedicated absolute V3 deployment directory.'),
+        string(name: 'SSH_CREDENTIALS_ID', defaultValue: '', description: 'Jenkins username/password credential for the approved host.'),
+        string(name: 'HARBOR_CREDENTIALS_ID', defaultValue: '', description: 'Jenkins Harbor pull credential.'),
+        string(name: 'SSH_KNOWN_HOSTS_CREDENTIAL_ID', defaultValue: '', description: 'Secret-file credential with independently verified host keys.'),
+        booleanParam(name: 'PRODUCTION_SCHEMA_V4_VERIFIED', defaultValue: false, description: 'After a verified backup, operator completed the authorized v3-to-v4 migration; deployment repeats a read-only preflight.'),
+        booleanParam(name: 'V3_INFRASTRUCTURE_APPROVED', defaultValue: false, description: 'Owner verified host, image permissions/immutability, Infisical, SSO, proxy/TLS, volume isolation and backup/restore readiness.')
+    ])
+])
+
+node {
+    def remote = [name: 'EcoAICle-V3', allowAnyHosts: false]
+    def releaseDirectory
+    def registryConfigDirectory
+    def revision
+
+    stage('Validate release and target') {
+        if (!params.V3_INFRASTRUCTURE_APPROVED) error('Production owner approval is required.')
+        if (!params.PRODUCTION_SCHEMA_V4_VERIFIED) error('Do not deploy until an authorized, backed-up v3-to-v4 migration is complete.')
+        if (!(params.RELEASE_TAG ==~ /b[1-9][0-9]*-[0-9a-f]{40}/)) error('Expected an immutable release tag with the full source SHA.')
+        if (!(params.BACKEND_DIGEST ==~ /sha256:[0-9a-f]{64}/) || !(params.FRONTEND_DIGEST ==~ /sha256:[0-9a-f]{64}/)) error('Supply both SHA-256 image digests from the archived release manifest.')
+        if (!(params.IMAGE_REPOSITORY ==~ /[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+/) || params.IMAGE_REPOSITORY.contains('..')) error('Supply the approved Harbor repository.')
+        if (!(params.DEPLOY_HOST ==~ /[A-Za-z0-9][A-Za-z0-9.-]*/)) error('Supply the owner-approved deployment host.')
+        if (!(params.DEPLOY_DIRECTORY ==~ /\/[A-Za-z0-9_\/-]+/) || params.DEPLOY_DIRECTORY.contains('..') || !params.DEPLOY_DIRECTORY.endsWith('/ecoaicle-v3')) error('Use a dedicated absolute ecoaicle-v3 directory.')
+        if (!params.SSH_CREDENTIALS_ID?.trim() || !params.HARBOR_CREDENTIALS_ID?.trim() || !params.SSH_KNOWN_HOSTS_CREDENTIAL_ID?.trim()) error('Configure approved Jenkins SSH, Harbor and known_hosts credentials.')
+
+        revision = params.RELEASE_TAG.substring(params.RELEASE_TAG.indexOf('-') + 1)
+        checkout scm
+        if (sh(script: 'git rev-parse HEAD', returnStdout: true).trim() != revision) error('Run this job from the exact source revision used to build the selected images.')
+        remote.host = params.DEPLOY_HOST
+        releaseDirectory = "${params.DEPLOY_DIRECTORY}/releases/${params.RELEASE_TAG}-${env.BUILD_NUMBER}"
+        input message: "Deploy ${params.RELEASE_TAG} to the owner-approved V3 host? Confirm backup/restore and SSO/proxy readiness.", ok: 'Deploy V3'
+    }
+
+    withCredentials([
+        usernamePassword(credentialsId: params.SSH_CREDENTIALS_ID, usernameVariable: 'SSH_USERNAME', passwordVariable: 'SSH_PASSWORD'),
+        usernamePassword(credentialsId: params.HARBOR_CREDENTIALS_ID, usernameVariable: 'HARBOR_USERNAME', passwordVariable: 'HARBOR_PASSWORD'),
+        file(credentialsId: params.SSH_KNOWN_HOSTS_CREDENTIAL_ID, variable: 'SSH_KNOWN_HOSTS')
+    ]) {
+        remote.user = env.SSH_USERNAME
+        remote.password = env.SSH_PASSWORD
+        remote.knownHosts = env.SSH_KNOWN_HOSTS
+        try {
+            stage('Prepare release bundle') {
+                sshCommand remote: remote, command: "umask 077; mkdir -p '${releaseDirectory}/.docker'"
+                sshPut remote: remote, from: 'docker-compose.yml', into: releaseDirectory
+                sshPut remote: remote, from: 'ci/deploy-v3.sh', into: releaseDirectory
+                registryConfigDirectory = sh(script: 'mktemp -d', returnStdout: true).trim()
+                withEnv(["REGISTRY_CONFIG_DIRECTORY=${registryConfigDirectory}", "HARBOR_HOST=${params.IMAGE_REPOSITORY.tokenize('/')[0]}"]) {
+                    sh '''set +x
+                        python3 - <<'PY'
+import base64, json, os
+from pathlib import Path
+p=Path(os.environ['REGISTRY_CONFIG_DIRECTORY'])/'config.json'
+auth=base64.b64encode((os.environ['HARBOR_USERNAME']+':'+os.environ['HARBOR_PASSWORD']).encode()).decode()
+p.write_text(json.dumps({'auths':{os.environ['HARBOR_HOST']:{'auth':auth}}}))
+p.chmod(0o600)
+PY'''
+                }
+                sshPut remote: remote, from: "${registryConfigDirectory}/config.json", into: "${releaseDirectory}/.docker"
+            }
+            stage('Pull and start V3') {
+                sshCommand remote: remote, command: "sh '${releaseDirectory}/deploy-v3.sh' '${params.DEPLOY_DIRECTORY}' '${releaseDirectory}' '${params.RELEASE_TAG}' '${params.IMAGE_REPOSITORY}' '${params.BACKEND_DIGEST}' '${params.FRONTEND_DIGEST}'"
+            }
+        } finally {
+            if (registryConfigDirectory) {
+                withEnv(["REGISTRY_CONFIG_DIRECTORY=${registryConfigDirectory}"]) { sh 'rm -rf -- "$REGISTRY_CONFIG_DIRECTORY"' }
+            }
+            sshCommand remote: remote, command: "rm -f '${releaseDirectory}/.docker/config.json'"
+        }
+    }
+}

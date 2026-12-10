@@ -13,3 +13,19 @@ npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
 .DS_Store
+# The build context is Frontend/; root tests/, examples/, and docs/ are outside it.
+screenshots/
+playwright-report/
+test-results/
+test-artifacts/
+**/.env*
+**/.git/
+**/node_modules/
+**/.next/
+**/*.sqlite*
+**/*.db
+**/*.jsonl
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
