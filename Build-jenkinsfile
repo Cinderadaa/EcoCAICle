@@ -2,7 +2,7 @@ def notify(String message) {
     if (env.BUILD_ENV == 'Production') {
         def url = 'https://teams-message.boonrawd.co.th/api/notify'
         def teamMessage = "Name: ${env.JOB_NAME} (Build #${env.BUILD_NUMBER})\nBuild Environment: ${env.BUILD_ENV}\nResult: ${message}"
-        withCredentials([string(credentialsId: 'TEAMS_NOTIFY_TOKEN', variable: 'TEAMS_TOKEN')]) {
+        withCredentials([string(credentialsId: 'TEAMS_NOTIFY_TOKEN_APPCLOUD_SRV', variable: 'TEAMS_TOKEN')]) {
             withEnv(["TEAM_MESSAGE=${teamMessage}"]) {
                 sh "curl ${url} -X POST -H \"Authorization: Bearer \$TEAMS_TOKEN\" -F message=\"\$TEAM_MESSAGE\""
             }

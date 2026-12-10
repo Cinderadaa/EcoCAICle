@@ -1,7 +1,7 @@
 def notify(String message, String deployEnv) {
     if (deployEnv == 'Production') {
         def url = 'https://teams-message.boonrawd.co.th/api/notify'
-        withCredentials([string(credentialsId: 'TEAMS_NOTIFY_TOKEN', variable: 'TEAMS_TOKEN')]) {
+        withCredentials([string(credentialsId: 'TEAMS_NOTIFY_TOKEN_APPCLOUD_SRV', variable: 'TEAMS_TOKEN')]) {
             withEnv(["TEAM_MESSAGE=${message}"]) {
                 sh "curl ${url} -X POST -H \"Authorization: Bearer \$TEAMS_TOKEN\" -F message=\"\$TEAM_MESSAGE\""
             }
