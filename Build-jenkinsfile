@@ -9,8 +9,8 @@ pipeline {
     parameters {
         string(name: 'RELEASE_REPOSITORY', defaultValue: 'https://git.boonrawd.co.th/boonrawd-domain/brb_ecocaicle_v2/ecocaicle-v.3.git', description: 'Exact owner-approved GitLab project HTTPS URL (no credentials).')
         string(name: 'IMAGE_REPOSITORY', defaultValue: 'ict-harbor.boonrawd.co.th/rd/', description: 'Owner-approved immutable Harbor namespace.')
-        string(name: 'PROTECTED_RELEASE_BRANCH', defaultValue: '/main', description: 'Owner-confirmed protected release branch.')
-        string(name: 'HARBOR_CREDENTIALS_ID', defaultValue: '', description: 'Jenkins push credential for the approved Harbor project.')
+        string(name: 'PROTECTED_RELEASE_BRANCH', defaultValue: 'origin/main', description: 'Owner-confirmed protected release branch.')
+        string(name: 'HARBOR_CREDENTIALS_ID', defaultValue: 'REBOTT_HARBOR_REGISTRY', description: 'Jenkins push credential for the approved Harbor project.')
     }
     environment {
         PYTHONUNBUFFERED = '1'
@@ -28,26 +28,7 @@ pipeline {
                     env.RELEASE_REGISTRY = params.IMAGE_REPOSITORY.trim().replaceAll('/+$', '')
                     env.ECOAICLE_RELEASE_REGISTRY = env.RELEASE_REGISTRY
                     env.ECOAICLE_RELEASE_BRANCH = params.PROTECTED_RELEASE_BRANCH.trim()
-                    env.SOURCE_BRANCH = env.BRANCH_NAME ?: sh(script: 'git branch --show-current', returnStdout: true).trim()
-
-
-echo "=== DEBUG branch detection ==="
-echo "params.PROTECTED_RELEASE_BRANCH = '${params.PROTECTED_RELEASE_BRANCH}'"
-echo "env.ECOAICLE_RELEASE_BRANCH     = '${env.ECOAICLE_RELEASE_BRANCH}'"
-echo "env.BRANCH_NAME                 = '${env.BRANCH_NAME}'"
-echo "env.GIT_BRANCH                  = '${env.GIT_BRANCH}'"
-echo "env.SOURCE_BRANCH               = '${env.SOURCE_BRANCH}'"
-sh '''
-  set -x
-  git branch --show-current || true
-  git rev-parse --abbrev-ref HEAD || true
-  git rev-parse HEAD
-  git branch -r --contains HEAD || true
-  git rev-parse origin/main || true
-'''
-
-
-
+                    env.SOURCE_BRANCH = env.BRANCH_NAME ?: env.GIT_BRANCH ?: ''
                     if (!env.SOURCE_BRANCH || env.SOURCE_BRANCH != env.ECOAICLE_RELEASE_BRANCH) error('Only the owner-approved protected release branch may publish images.')
                     if (!(env.RELEASE_REGISTRY ==~ /[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+/) || env.RELEASE_REGISTRY.contains('..')) error('Invalid Harbor namespace.')
                     sh '''python3 - "$RELEASE_REPOSITORY" <<'PY'
