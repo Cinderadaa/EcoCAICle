@@ -128,6 +128,7 @@ MODEL = _model_from_environment()
 def _timeout_seconds_from_environment(value: object = None) -> int:
     configured = os.environ.get("QWEN_TIMEOUT_SECONDS", "60") if value is None else value
     try:
+        print(f"Configured QWEN_TIMEOUT_SECONDS: {configured}")
         timeout = int(configured)
     except (TypeError, ValueError) as exc:
         raise ValueError("QWEN_TIMEOUT_SECONDS must be an integer from 5 to 180") from exc
