@@ -16,7 +16,9 @@ services:
       ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
       ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
 
-      # AI configuration
+      # AI configuration (initial selection; saved Back Office settings take precedence)
+      ECOAICLE_AI_DEFAULT_PROVIDER: ${ECOAICLE_AI_DEFAULT_PROVIDER:-azure_openai}
+      ECOAICLE_AI_DEFAULT_MODEL: ${ECOAICLE_AI_DEFAULT_MODEL:-gpt-4o}
       QWEN_API_URL: ${QWEN_API_URL:-https://genai-local.boonrawd.co.th/litellm/v1}
       QWEN_API_KEY: ${QWEN_API_KEY:-}
       QWEN_API_KEY_FILE: ${QWEN_API_KEY_FILE:-}

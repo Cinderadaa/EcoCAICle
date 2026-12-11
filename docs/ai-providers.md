@@ -4,7 +4,7 @@
 
 ## Implemented versus external
 
-The repository implements an **AI HTTP client and policy/mapping pipeline**, not a GPU model server. The default internal route is Qwen through LiteLLM. LiteLLM deployment, underlying model weights, GPU topology, queues, replicas, model licensing, service availability and corporate CA/network policies are external responsibilities and were not verified here. Azure resource/deployment provisioning and data-processing approval are also external.
+The repository implements an **AI HTTP client and policy/mapping pipeline**, not a GPU model server. The default internal route is Qwen through LiteLLM; Docker Compose seeds new installations with Azure OpenAI GPT-4o instead (requires the existing Azure allowlist, credentials and approval gate). LiteLLM deployment, underlying model weights, GPU topology, queues, replicas, model licensing, service availability and corporate CA/network policies are external responsibilities and were not verified here. Azure resource/deployment provisioning and data-processing approval are also external.
 
 `docker-compose.yml` runs no LiteLLM, Ollama or Azure emulator. YOLO/ResNet work in `tests/backend/evaluation/` or historical reports is not an active classifier/detector service.
 
@@ -30,7 +30,7 @@ There is **no automatic provider fallback**. Each scan snapshots saved `AISettin
 
 Names must be Qwen identifiers (last slash-delimited part begins with `qwen`), nonempty and ≤150 characters; lists are bounded. This variable does **not** accept Azure as an object key. Azure deployment names come separately from `ECOAICLE_AZURE_MODELS`, a JSON array, e.g. `["approved-vision-deployment"]` (illustrative, not a provisioned resource).
 
-Startup seeds settings from `QWEN_PROVIDER`, `QWEN_MODEL`, `QWEN_TIMEOUT_SECONDS` only when no saved row exists. Later changes to these defaults do not overwrite the database. Saves use optimistic `expected_version`, append an audit entry, and take effect for subsequent scans. Removing a persisted model from the approved catalog can make configuration/startup unavailable; coordinate catalog and saved-selection changes.
+Startup seeds settings from `ECOAICLE_AI_DEFAULT_PROVIDER` and `ECOAICLE_AI_DEFAULT_MODEL` (falling back to `QWEN_PROVIDER` and `QWEN_MODEL`), with `QWEN_TIMEOUT_SECONDS`, only when no saved row exists. Docker Compose defaults the initial selection to `azure_openai` / `gpt-4o`. Existing installations must select Azure OpenAI / GPT-4o in Back Office to change the saved selection. Later changes to these defaults do not overwrite the database. Saves use optimistic `expected_version`, append an audit entry, and take effect for subsequent scans. Removing a persisted model from the approved catalog can make configuration/startup unavailable; coordinate catalog and saved-selection changes.
 
 ## Qwen / LiteLLM
 

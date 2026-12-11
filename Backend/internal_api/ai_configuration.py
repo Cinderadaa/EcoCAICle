@@ -100,8 +100,8 @@ def current() -> AISettings:
 
 
 def initialize() -> None:
-    provider = os.environ.get("QWEN_PROVIDER", "litellm").strip().lower()
-    model = os.environ.get("QWEN_MODEL", "qwen3.8:27b").strip() or "qwen3.8:27b"
+    provider = os.environ.get("ECOAICLE_AI_DEFAULT_PROVIDER", os.environ.get("QWEN_PROVIDER", "litellm")).strip().lower()
+    model = os.environ.get("ECOAICLE_AI_DEFAULT_MODEL", os.environ.get("QWEN_MODEL", "qwen3.8:27b")).strip() or "qwen3.8:27b"
     raw_timeout = os.environ.get("QWEN_TIMEOUT_SECONDS", "60")
     try:
         timeout = int(raw_timeout)
