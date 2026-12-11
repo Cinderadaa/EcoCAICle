@@ -398,6 +398,7 @@ async def load_mapping_foundation() -> None:
     corporate_auth.cleanup_expired()
     ai_configuration.initialize()
     corporate_auth.register_flow(corporate_auth.AppCloudDDOAuthFlow())
+    corporate_auth.log_startup_configuration()
     authorization.register_identity_provider(corporate_auth.CorporateIdentityProvider())
     if admin_auth.enabled():
         admin_auth.public_origin()

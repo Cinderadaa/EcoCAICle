@@ -79,7 +79,11 @@ def register_flow(flow: CorporateFlow | None) -> None:
 
 def require_flow() -> CorporateFlow:
     if _flow is None:
+        LOGGER.warning("oauth.flow_check registered=false reason_code=flow_not_registered")
+        diagnostics, _ = _oauth_configuration_diagnostics(include_flow=True)
+        _log_oauth_configuration(diagnostics, stage="sso_initialization")
         raise HTTPException(503, detail={"error": "corporate_auth_not_configured"})
+    LOGGER.info("oauth.flow_check registered=true result=pass")
     return _flow
 
 
@@ -121,22 +125,88 @@ def cleanup_expired() -> None:
         connection.close()
 
 
-def _oauth_profile() -> tuple[str, str]:
+_CONFIGURATION_REASON_CODES = (
+    ("flow_registered", "flow_not_registered"),
+    ("client_id_present", "client_id_missing"),
+    ("client_id_format_valid", "client_id_invalid"),
+    ("application_environment_valid", "environment_invalid"),
+    ("admin_origin_valid", "origin_invalid"),
+    ("production_https_requirement_satisfied", "production_https_required"),
+    ("development_loopback_requirement_satisfied", "development_loopback_required"),
+    ("redirect_uri_present", "redirect_uri_missing"),
+    ("redirect_uri_matches_expected_callback", "redirect_uri_mismatch"),
+)
+
+
+def _oauth_configuration_diagnostics(*, include_flow: bool = False) -> tuple[dict[str, bool | None], str | None]:
     client_id = os.environ.get("ECOAICLE_CORPORATE_OAUTH_CLIENT_ID", "").strip()
     environment = os.environ.get("ECOAICLE_ENVIRONMENT", "").strip().lower()
     redirect_uri = os.environ.get("ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI", "").strip()
     try:
         origin = public_origin()
+        parts = urllib.parse.urlsplit(origin)
+        origin_valid = True
     except (RuntimeError, ValueError):
-        raise HTTPException(503, detail={"error": "corporate_auth_not_configured"}) from None
-    parts = urllib.parse.urlsplit(origin)
+        origin = ""
+        parts = urllib.parse.urlsplit("")
+        origin_valid = False
+
+    environment_valid = environment in {"development", "production"}
     loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"}
-    if (not client_id or len(client_id) > 512
-            or any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id)
-            or environment not in {"development", "production"}
-            or (environment == "production" and parts.scheme != "https")
-            or (environment == "development" and not loopback)
-            or redirect_uri != origin + CALLBACK_PATH):
+    diagnostics: dict[str, bool | None] = {
+        "client_id_present": bool(client_id),
+        "client_id_format_valid": (len(client_id) <= 512
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id)) if client_id else None,
+        "application_environment_valid": environment_valid,
+        "admin_origin_valid": origin_valid,
+        "production_https_requirement_satisfied": (
+            parts.scheme == "https" if origin_valid and environment == "production" else None
+        ),
+        "development_loopback_requirement_satisfied": (
+            loopback if origin_valid and environment == "development" else None
+        ),
+        "redirect_uri_present": bool(redirect_uri),
+        "redirect_uri_matches_expected_callback": (
+            redirect_uri == origin + CALLBACK_PATH if origin_valid and redirect_uri else None
+        ),
+    }
+    if include_flow:
+        diagnostics["flow_registered"] = _flow is not None
+    reason = next((code for name, code in _CONFIGURATION_REASON_CODES if diagnostics.get(name) is False), None)
+    return diagnostics, reason
+
+
+def _log_oauth_configuration(diagnostics: dict[str, bool | None], *, stage: str) -> None:
+    # Only fixed check names, reason codes and booleans are logged. Never log
+    # environment values, URLs, client IDs, request headers or exception text.
+    reasons = dict(_CONFIGURATION_REASON_CODES)
+    for name, result in diagnostics.items():
+        outcome = "not_applicable" if result is None else ("pass" if result else "fail")
+        if result is False:
+            LOGGER.warning("oauth.config_check name=%s result=%s reason_code=%s", name, outcome, reasons[name])
+        else:
+            LOGGER.info("oauth.config_check name=%s result=%s", name, outcome)
+    passed = sum(result is True for result in diagnostics.values())
+    failed = sum(result is False for result in diagnostics.values())
+    LOGGER.info("oauth.configuration_summary stage=%s result=%s checks_passed=%s checks_failed=%s",
+                stage, "rejected" if failed else "accepted", passed, failed)
+
+
+def log_startup_configuration() -> None:
+    """Emit safe OAuth readiness diagnostics without exposing configuration values."""
+    diagnostics, reason = _oauth_configuration_diagnostics(include_flow=True)
+    _log_oauth_configuration(diagnostics, stage="startup")
+    if reason:
+        LOGGER.warning("oauth.configuration_rejected reason_code=%s", reason)
+
+
+def _oauth_profile() -> tuple[str, str]:
+    client_id = os.environ.get("ECOAICLE_CORPORATE_OAUTH_CLIENT_ID", "").strip()
+    redirect_uri = os.environ.get("ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI", "").strip()
+    diagnostics, reason = _oauth_configuration_diagnostics()
+    _log_oauth_configuration(diagnostics, stage="profile")
+    if reason:
+        LOGGER.warning("oauth.configuration_rejected reason_code=%s", reason)
         raise HTTPException(503, detail={"error": "corporate_auth_not_configured"})
     # Both values are server-owned environment settings, never request/forwarded
     # headers. Require the exact same-origin callback and HTTPS in production;

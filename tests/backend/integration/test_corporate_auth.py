@@ -56,6 +56,151 @@ class CorporateBoundaryTest(unittest.TestCase):
                 self.assertNotIn('private-', '\n'.join(logs.output))
             web_security.check_origin(Request({'type': 'http', 'headers': [(b'origin', b'http://localhost:3002')]}))
 
+    def test_oauth_configuration_diagnostics_are_individual_and_redacted(self):
+        secret_marker = 'sensitive-client-id-must-not-appear'
+        values = {
+            'ECOAICLE_ENVIRONMENT': 'production',
+            'ECOAICLE_ADMIN_ORIGIN': 'https://ecocaicle.appclouddd.com',
+            'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://ecocaicle.appclouddd.com/auth/callback',
+            'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': secret_marker,
+        }
+        with patch.dict('os.environ', values), patch.object(
+                corporate_auth, '_flow', corporate_auth.AppCloudDDOAuthFlow()):
+            with self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+                corporate_auth.log_startup_configuration()
+                client_id, redirect_uri = corporate_auth._oauth_profile()
+        output = '\n'.join(logs.output)
+        for check in (
+            'flow_registered', 'client_id_present', 'client_id_format_valid',
+            'application_environment_valid', 'admin_origin_valid',
+            'production_https_requirement_satisfied', 'development_loopback_requirement_satisfied',
+            'redirect_uri_present', 'redirect_uri_matches_expected_callback',
+        ):
+            self.assertIn(f'name={check}', output)
+        self.assertIn('oauth.configuration_summary', output)
+        self.assertIn('not_applicable', output)
+        self.assertNotIn(secret_marker, output)
+        self.assertEqual(client_id, secret_marker)
+        self.assertEqual(redirect_uri, values['ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI'])
+
+    def test_oauth_configuration_rejection_logs_specific_reason_but_keeps_public_error(self):
+        secret_marker = 'private-client-id-marker'
+        values = {
+            'ECOAICLE_ENVIRONMENT': 'production',
+            'ECOAICLE_ADMIN_ORIGIN': 'https://ecocaicle.appclouddd.com',
+            'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://wrong.invalid/auth/callback',
+            'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': secret_marker,
+        }
+        with patch.dict('os.environ', values), patch.object(
+                corporate_auth, '_flow', corporate_auth.AppCloudDDOAuthFlow()), self.assertLogs(
+                    corporate_auth.__name__, level='INFO') as logs:
+            with self.assertRaises(Exception) as error:
+                corporate_auth._oauth_profile()
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual(error.exception.detail, {'error': 'corporate_auth_not_configured'})
+        output = '\\n'.join(logs.output)
+        self.assertIn('reason_code=redirect_uri_mismatch', output)
+        self.assertIn('name=redirect_uri_matches_expected_callback result=fail', output)
+        self.assertNotIn(secret_marker, output)
+        self.assertNotIn(values['ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI'], output)
+
+    def test_unregistered_flow_logs_reason_without_changing_error_payload(self):
+        from fastapi import HTTPException
+        with patch.object(corporate_auth, '_flow', None), self.assertLogs(
+                corporate_auth.__name__, level='WARNING') as logs:
+            with self.assertRaises(HTTPException) as error:
+                corporate_auth.require_flow()
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual(error.exception.detail, {'error': 'corporate_auth_not_configured'})
+        self.assertIn('reason_code=flow_not_registered', logs.output[0])
+
+    def test_each_oauth_profile_rejection_has_exact_sanitized_reason_code(self):
+        from fastapi import HTTPException
+        values = {
+            'ECOAICLE_ENVIRONMENT': 'production',
+            'ECOAICLE_ADMIN_ORIGIN': 'https://private-origin.invalid',
+            'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://private-origin.invalid/auth/callback',
+            'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': 'private-client-id',
+        }
+        cases = [
+            ('client_id_missing', {'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': '  '}),
+            ('client_id_invalid', {'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': 'x' * 513}),
+            ('client_id_invalid', {'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': 'private-client\x01id'}),
+            ('client_id_invalid', {'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': 'private-client\x7fid'}),
+            ('environment_invalid', {'ECOAICLE_ENVIRONMENT': 'private-invalid-environment'}),
+            ('origin_invalid', {'ECOAICLE_ADMIN_ORIGIN': 'https://private-user:private-password@private-origin.invalid'}),
+            ('origin_invalid', {'ECOAICLE_ADMIN_ORIGIN': 'https://[private-invalid-origin'}),
+            ('production_https_required', {'ECOAICLE_ADMIN_ORIGIN': 'http://localhost:3002',
+                'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'http://localhost:3002/auth/callback'}),
+            ('development_loopback_required', {'ECOAICLE_ENVIRONMENT': 'development'}),
+            ('redirect_uri_missing', {'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': ''}),
+            ('redirect_uri_mismatch', {'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'https://private-wrong.invalid/auth/callback?code=private-code'}),
+        ]
+        for reason, changes in cases:
+            with self.subTest(reason=reason), patch.dict('os.environ', {**values, **changes}), \
+                 patch.object(corporate_auth, '_flow', corporate_auth.AppCloudDDOAuthFlow()), \
+                 self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+                # Startup diagnosis is observational: never makes startup fail.
+                corporate_auth.log_startup_configuration()
+                with self.assertRaises(HTTPException) as error:
+                    corporate_auth._oauth_profile()
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertEqual(error.exception.detail, {'error': 'corporate_auth_not_configured'})
+            output = '\n'.join(logs.output)
+            self.assertIn(f'reason_code={reason}', output)
+            self.assertIn('stage=startup result=rejected', output)
+            self.assertIn('stage=profile result=rejected', output)
+            self.assertNotIn('private-', output)
+            self.assertNotIn('x' * 513, output)
+            self.assertNotIn('Traceback', output)
+
+    def test_all_independent_failures_are_logged_not_only_first_rejection(self):
+        values = {
+            'ECOAICLE_ENVIRONMENT': 'private-invalid-environment',
+            'ECOAICLE_ADMIN_ORIGIN': 'private-invalid-origin',
+            'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': '',
+            'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': '',
+        }
+        with patch.dict('os.environ', values), patch.object(corporate_auth, '_flow', None), \
+             self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+            corporate_auth.log_startup_configuration()
+        output = '\n'.join(logs.output)
+        for reason in ('flow_not_registered', 'client_id_missing', 'environment_invalid',
+                       'origin_invalid', 'redirect_uri_missing'):
+            self.assertIn(f'reason_code={reason}', output)
+        self.assertNotIn('private-', output)
+
+    def test_profile_validation_does_not_add_flow_registration_requirement(self):
+        values = {
+            'ECOAICLE_ENVIRONMENT': 'development',
+            'ECOAICLE_ADMIN_ORIGIN': 'http://localhost:3002',
+            'ECOAICLE_CORPORATE_OAUTH_REDIRECT_URI': 'http://localhost:3002/auth/callback',
+            'ECOAICLE_CORPORATE_OAUTH_CLIENT_ID': 'private-client-id',
+        }
+        with patch.dict('os.environ', values), patch.object(corporate_auth, '_flow', None), \
+             self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+            self.assertEqual(corporate_auth._oauth_profile(),
+                ('private-client-id', 'http://localhost:3002/auth/callback'))
+        self.assertIn('stage=profile result=accepted', '\n'.join(logs.output))
+        self.assertNotIn('private-client-id', '\n'.join(logs.output))
+
+    def test_unregistered_flow_logs_configuration_summary_on_sso_initialization_failure(self):
+        from fastapi import HTTPException
+        with patch.object(corporate_auth, '_flow', None), \
+             self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+            with self.assertRaises(HTTPException):
+                corporate_auth.require_flow()
+        output = '\n'.join(logs.output)
+        self.assertIn('reason_code=flow_not_registered', output)
+        self.assertIn('stage=sso_initialization result=rejected', output)
+
+    def test_registered_flow_logs_pass_and_returns_same_adapter(self):
+        flow = corporate_auth.AppCloudDDOAuthFlow()
+        with patch.object(corporate_auth, '_flow', flow), \
+             self.assertLogs(corporate_auth.__name__, level='INFO') as logs:
+            self.assertIs(corporate_auth.require_flow(), flow)
+        self.assertIn('registered=true result=pass', '\n'.join(logs.output))
+
     def test_rfc7636_s256_vector(self):
         self.assertEqual(corporate_auth.pkce_challenge(
             'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'),
