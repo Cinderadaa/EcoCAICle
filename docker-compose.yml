@@ -16,6 +16,10 @@ services:
       ECOAICLE_DATABASE_PATH: /var/lib/ecoaicle/sqlite/ecoaicle.sqlite3
       ECOAICLE_STORAGE_ROOT: /var/lib/ecoaicle/phase4
 
+      # Infisical machine identity (universal-auth). Empty → container uses the env below as-is.
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_ID: ${INFISICAL_UNIVERSAL_AUTH_CLIENT_ID:-}
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET: ${INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET:-}
+
       # AI configuration (initial selection; saved Back Office settings take precedence)
       ECOAICLE_AI_DEFAULT_PROVIDER: ${ECOAICLE_AI_DEFAULT_PROVIDER:-azure_openai}
       ECOAICLE_AI_DEFAULT_MODEL: ${ECOAICLE_AI_DEFAULT_MODEL:-gpt-4o}

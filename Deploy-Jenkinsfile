@@ -20,9 +20,13 @@ node {
     def imagePrefix = (deployEnv == 'Production') ? 'eco3' : 'eco3-uat'
     def backendImageName = "${imagePrefix}.backend"
     def frontendImageName = "${imagePrefix}.frontend"
-    // Backend env comes from the Jenkins secret file 'eco3env'; it is on the server only during docker run.
+    // Backend config comes from Infisical at container start. Only the machine identity
+    // (universal-auth) goes to the server, as an env file that exists only during docker run.
+    def infisicalEnv = (deployEnv == 'Production') ? 'prod' : 'staging'
+    def infisicalCredentialId = "${imagePrefix}-infisical-universal-auth"
     def envDir = ".${imagePrefix}-deploy"
     def backendEnvFile = "${envDir}/backend.env"
+    def localEnvFile = ".infisical-${env.BUILD_NUMBER}.env"
     def registry = 'ict-harbor.boonrawd.co.th/rd'
     def jobName = (deployEnv == 'Production') ? "<strong>${env.JOB_NAME}</strong>" : "${env.JOB_NAME}"
     def teamMessage = "Name: ${jobName} (Deploy #${env.BUILD_NUMBER})\nDeploy Environment: ${deployEnv}\nDestination IP: ${remote.host}\nResult: "
@@ -30,7 +34,7 @@ node {
     withCredentials([
         usernamePassword(credentialsId: 'APPCLOUDDD_SERVER', passwordVariable: 'password', usernameVariable: 'userName'),
         usernamePassword(credentialsId: 'REBOTT_HARBOR_REGISTRY', passwordVariable: 'harborPassword', usernameVariable: 'harborUser'),
-        file(credentialsId: 'eco3env', variable: 'eco3EnvFile')
+        usernamePassword(credentialsId: infisicalCredentialId, usernameVariable: 'infisicalClientId', passwordVariable: 'infisicalClientSecret')
     ]) {
         remote.user = userName
         remote.password = password
@@ -47,7 +51,9 @@ node {
                     sshCommand remote: remote, command: "docker rm ${name} || true"
                 }
                 sshCommand remote: remote, command: "umask 077; mkdir -p ${envDir}"
-                sshPut remote: remote, from: eco3EnvFile, into: backendEnvFile
+                writeFile file: localEnvFile, text: "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=${infisicalClientId}\nINFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=${infisicalClientSecret}\n"
+                sshPut remote: remote, from: localEnvFile, into: backendEnvFile
+                sh "rm -f ${localEnvFile}"
                 sshCommand remote: remote, command: "chmod 600 ${backendEnvFile}"
                 // No VIRTUAL_HOST: nginx-proxy keeps the backend private; only the frontend reaches it.
                 sshCommand remote: remote, command: """docker run -d \
@@ -55,6 +61,7 @@ node {
                         --network=nginx-proxy \
                         --name ${backendImageName} \
                         --env-file ${backendEnvFile} \
+                        -e INFISICAL_ENV=${infisicalEnv} \
                         -e ECOAICLE_LOCAL_AUTH_ENABLED=0 \
                         -e ECOAICLE_ALLOW_SCHEMA_MIGRATIONS=0 \
                         -e ECOAICLE_DATABASE_PATH=/var/lib/ecoaicle/sqlite/ecoaicle.sqlite3 \
@@ -95,6 +102,7 @@ node {
             throw err
         }
         finally {
+            sh "rm -f ${localEnvFile}"
             sshCommand remote: remote, command: "rm -rf ${envDir}"
         }
     }

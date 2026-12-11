@@ -20,7 +20,7 @@
 - [Mapping and rulebooks](mapping.md)
 - [Authentication and security](authentication-security.md)
 - [Configuration](configuration.md)
-- [Gated deployment](deployment.md)
+- [Deployment](deployment.md)
 - [Testing and troubleshooting](testing-troubleshooting.md)
 - [Handoff readiness](handoff.md)
 - [Evidence scope](provenance.md)

@@ -29,7 +29,8 @@ Documentation describes verified **working-tree source**, not a verified running
 | `Backend/internal_api/schema/` | SQLite migrations v1–v4 |
 | `tests/` | Isolated backend/frontend tests, E2E, evaluation helpers |
 | `examples/` | Non-runtime sample location configuration |
-| `ci/`, `Build-jenkinsfile`, `Deploy-Jenkinsfile` | Release tooling and gated deployment |
+| `Build-jenkinsfile`, `Deploy-Jenkinsfile` | Jenkins build/push to Harbor and SSH `docker run` deployment; see [deployment](docs/deployment.md) |
+| `ci/` | Gated release/deploy tooling, not called by the Jenkinsfiles |
 | `docker-compose.yml` | Two-service application stack; no AI model server |
 | `docs/` | Current handoff guides and explicitly historical documents |
 
