@@ -42,13 +42,13 @@ Infisical is the source of truth for backend configuration. The backend image ca
 
 ```mermaid
 flowchart LR
-  Jenkins["Jenkins credential<br/>eco3[-uat]-infisical-universal-auth"] -->|"temporary private env file"| Host[Deployment host]
+  Jenkins["Jenkins credential<br/>INFISICAL_MACHINE_IDENTITY"] -->|"temporary private env file"| Host[Deployment host]
   Host -->|"docker run --env-file"| API[Backend container]
   API -->|"universal-auth login + fetch<br/>HTTPS at start"| Infisical["Infisical<br/>env-rd.boonrawd.co.th"]
   API -->|"env -u token/client id"| App[uvicorn]
 ```
 
-- `Deploy-Jenkinsfile` reads the Jenkins *Username with password* credential `eco3-infisical-universal-auth` (Production) or `eco3-uat-infisical-universal-auth` (Staging). It copies the client ID and secret to the host as a `0600` env file, runs the backend with `-e INFISICAL_ENV=prod` or `staging`, and deletes the file on the agent and the host afterwards. It no longer uploads the former `eco3env` secret file.
+- `Deploy-Jenkinsfile` reads the Jenkins *Username with password* credential `INFISICAL_MACHINE_IDENTITY` (username = client ID, password = client secret) for both Production and Staging, so that one identity must be able to read both the `prod` and `staging` environments. It copies the client ID and secret to the host as a `0600` env file, runs the backend with `-e INFISICAL_ENV=prod` or `staging`, and deletes the file on the agent and the host afterwards. It no longer uploads the former `eco3env` secret file.
 - Values Infisical injects override values set by `docker run -e` or Compose. The frontend container receives no Infisical identity.
 
 Host and network prerequisites: the backend container must reach `https://env-rd.boonrawd.co.th` at every start. A login or fetch failure stops the container, so the restart policy retries; it does not fall back to image defaults. Keep `eco3env` until a deployment through Infisical is verified, then retire it.
@@ -75,7 +75,7 @@ Scripted pipeline with one parameter, `DEPLOY_ENV` (`Production`; any other valu
 | Production | `10.7.2.129` | `eco3` | `ecocaicle.appclouddd.com` |
 | Staging | `10.7.2.148` | `eco3-uat` | `ecoaicle-uat.appclouddd.com` |
 
-Credentials: `APPCLOUDDD_SERVER` (SSH user/password), `REBOTT_HARBOR_REGISTRY` (Harbor pull), `eco3[-uat]-infisical-universal-auth` (Infisical machine identity) and `TEAMS_NOTIFY_TOKEN_APPCLOUD_SRV` (Production notification).
+Credentials: `APPCLOUDDD_SERVER` (SSH user/password), `REBOTT_HARBOR_REGISTRY` (Harbor pull), `INFISICAL_MACHINE_IDENTITY` (Infisical machine identity) and `TEAMS_NOTIFY_TOKEN_APPCLOUD_SRV` (Production notification).
 
 Over SSH, the job:
 

@@ -59,7 +59,7 @@ The Infisical environment must hold every backend value below that a deployment 
 
 Delivery of the machine identity:
 
-- `Deploy-Jenkinsfile` reads Jenkins *Username with password* credentials `eco3-infisical-universal-auth` (Production) or `eco3-uat-infisical-universal-auth` (Staging). It writes the client ID and secret into a private, temporary env file on the host for `docker run --env-file`, and deletes it after the run. The former `eco3env` Jenkins secret file is no longer used.
+- `Deploy-Jenkinsfile` reads the Jenkins *Username with password* credential `INFISICAL_MACHINE_IDENTITY` (username = client ID, password = client secret) for both Production and Staging. It writes the client ID and secret into a private, temporary env file on the host for `docker run --env-file`, and deletes it after the run. The former `eco3env` Jenkins secret file is no longer used.
 - Root Compose passes `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` / `_SECRET` to the backend only when they are set in its env file. The gated `ci/deploy-v3.sh` (not called by any Jenkinsfile) still renders the host `.env` with the host-side Infisical hook; that path is unchanged.
 
 None of this has been verified against a live Infisical project or deployment.
@@ -151,6 +151,6 @@ Pipeline parameters and host prerequisites are documented in [deployment](deploy
 - Never print `.env`, cookies, PKCE verifiers, provider bodies, `docker inspect` environment or raw `docker compose config` to shared logs.
 - Keep only placeholders in docs; root `.env` is ignored and private. Do not create frontend/backend duplicate secret files.
 - Frontend must receive no AI keys, provider secret files, Infisical machine identity or full Infisical export.
-- Infisical client secrets live only in Jenkins credentials or the protected host env file. Never put them in the image, `docker run -e` command lines or build args. Give each environment its own machine identity with read-only access to that environment.
+- Infisical client secrets live only in Jenkins credentials or the protected host env file. Never put them in the image, `docker run -e` command lines or build args. Grant the machine identity read-only access. `INFISICAL_MACHINE_IDENTITY` is shared by Production and Staging; use separate identities if staging must not be able to read production secrets.
 - Mounted key/CA paths must be readable by the backend non-root user; volumes/files must retain least privilege.
 - Rotation requires owner procedures and, for import-time settings, a restart; test-only fake credentials must never reach a deployment.

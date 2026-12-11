@@ -23,7 +23,6 @@ node {
     // Backend config comes from Infisical at container start. Only the machine identity
     // (universal-auth) goes to the server, as an env file that exists only during docker run.
     def infisicalEnv = (deployEnv == 'Production') ? 'prod' : 'staging'
-    def infisicalCredentialId = "${imagePrefix}-infisical-universal-auth"
     def envDir = ".${imagePrefix}-deploy"
     def backendEnvFile = "${envDir}/backend.env"
     def localEnvFile = ".infisical-${env.BUILD_NUMBER}.env"
@@ -34,7 +33,7 @@ node {
     withCredentials([
         usernamePassword(credentialsId: 'APPCLOUDDD_SERVER', passwordVariable: 'password', usernameVariable: 'userName'),
         usernamePassword(credentialsId: 'REBOTT_HARBOR_REGISTRY', passwordVariable: 'harborPassword', usernameVariable: 'harborUser'),
-        usernamePassword(credentialsId: infisicalCredentialId, usernameVariable: 'infisicalClientId', passwordVariable: 'infisicalClientSecret')
+        usernamePassword(credentialsId: 'INFISICAL_MACHINE_IDENTITY', usernameVariable: 'infisicalClientId', passwordVariable: 'infisicalClientSecret')
     ]) {
         remote.user = userName
         remote.password = password
