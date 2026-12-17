@@ -16,6 +16,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
@@ -24,12 +25,12 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 try:
-    from . import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config
+    from . import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config, kiosk_configuration
     from .back_office import install as install_back_office
     from .server_credentials import resolve_secret
     from .provider_policy import ProviderBlocked
 except ImportError:  # Docker uses package imports.
-    from internal_api import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config
+    from internal_api import admin_auth, ai_configuration, authorization, corporate_auth, provider_router, back_office_config, kiosk_configuration
     from internal_api.back_office import install as install_back_office
     from internal_api.server_credentials import resolve_secret
     from internal_api.provider_policy import ProviderBlocked
@@ -37,6 +38,7 @@ except ImportError:  # Docker uses package imports.
 try:  # Supports both Docker's working directory and package-style imports.
     from .database import initialize_database, persist_scan_record, seed_reference_data, connect_database
     from .mapping_config import (
+        LocationMappingConfig,
         DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
@@ -71,6 +73,7 @@ try:  # Supports both Docker's working directory and package-style imports.
 except ImportError:  # pragma: no cover - exercised when running app.py directly
     from database import initialize_database, persist_scan_record, seed_reference_data, connect_database
     from mapping_config import (
+        LocationMappingConfig,
         DEFAULT_CONFIG_DIRECTORY,
         MappingConfigError,
         SUPPORTED_MATERIAL_SUBTYPES,
@@ -280,7 +283,15 @@ async def snapshot_runtime_ai(request: Request, call_next):
     if request.url.path != "/predict" or not RUNTIME_CONFIG_READY:
         return await call_next(request)
     try:
-        settings = ai_configuration.current()
+        active = kiosk_configuration.resolve_active(MAPPING_LOCATION_ID)
+        if active:
+            version, snapshot, settings = active
+            request.state.mapping_runtime = MappingRuntime(
+                validate_location_config(snapshot["mapping"], expected_location_id=MAPPING_LOCATION_ID),
+                configuration_version_id=version["id"], configuration_hash=version["content_hash"],
+                provenance=version["provenance"], ai_settings=settings)
+        else:
+            settings = ai_configuration.current()
         provider_router.ensure_inference_allowed(settings)
     except ProviderBlocked as exc:
         return JSONResponse({"detail": {"error": exc.code}}, status_code=exc.status_code)
@@ -362,15 +373,52 @@ async def trace_prediction_requests(request: Request, call_next):
 # Register last so the immutable snapshot also covers ingress diagnostics.
 app.middleware("http")(snapshot_runtime_ai)
 
-# Load and validate the location mapping at startup, then use the immutable
-# configuration for /predict resolution. A process restart is intentionally
-# required after a JSON configuration change; there is no watcher or hot-reload
-# path.
+# Environment selects the trusted deployment location. JSON is bootstrap only;
+# each operation captures its own current published database snapshot.
 MAPPING_LOCATION_ID = os.environ.get("ECOCAICLE_LOCATION_ID", "ICT-001")
 MAPPING_CONFIG_DIRECTORY = os.environ.get("ECOCAICLE_MAPPING_CONFIG_DIR")
-MAPPING_CONFIG = None
-MAPPING_SERVICE = None
-REVIEW_SERVICE = None
+
+
+@dataclass(frozen=True)
+class MappingRuntime:
+    """One validated, deeply frozen published snapshot for an entire operation.
+
+    The mapper is request-owned and never reconfigured. No request looks up a
+    newer snapshot after construction, including parsing in the AI worker thread.
+    """
+
+    config: LocationMappingConfig
+    mapper: MappingService = field(init=False, repr=False, compare=False)
+    configuration_version_id: Optional[str] = None
+    configuration_hash: Optional[str] = None
+    provenance: Optional[str] = None
+    ai_settings: Optional[ai_configuration.AISettings] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "mapper", MappingService(self.config))
+
+    @property
+    def location_id(self) -> str:
+        return self.config.location_id
+
+    @property
+    def mapping_version(self) -> str:
+        return self.config.mapping_version
+
+
+def _load_mapping_runtime() -> MappingRuntime:
+    # Only the trusted deployment setting selects location in Phase 1.
+    location_id = MAPPING_LOCATION_ID
+    active = kiosk_configuration.resolve_active(location_id)
+    if active:
+        version, snapshot, settings = active
+        return MappingRuntime(validate_location_config(snapshot["mapping"], expected_location_id=location_id),
+                              configuration_version_id=version["id"], configuration_hash=version["content_hash"],
+                              provenance=version["provenance"], ai_settings=settings)
+    raw = back_office_config.load_published(location_id)
+    return MappingRuntime(validate_location_config(raw, expected_location_id=location_id))
+
+
 SCAN_HISTORY_SERVICE = None
 SQLITE_READY = False
 
@@ -393,7 +441,7 @@ except StorageConfigurationError as exc:
 
 @app.on_event("startup")
 async def load_mapping_foundation() -> None:
-    global MAPPING_CONFIG, MAPPING_SERVICE, PHASE4_STORAGE, REVIEW_SERVICE, SCAN_HISTORY_SERVICE, SQLITE_READY, RUNTIME_CONFIG_READY
+    global PHASE4_STORAGE, SCAN_HISTORY_SERVICE, SQLITE_READY, RUNTIME_CONFIG_READY
     initialize_database()
     corporate_auth.cleanup_expired()
     ai_configuration.initialize()
@@ -423,10 +471,9 @@ async def load_mapping_foundation() -> None:
                 seed_reference_data(bootstrap, config_directory / f"{MAPPING_LOCATION_ID}.json")
             raw_bootstrap = json.loads((config_directory / f"{MAPPING_LOCATION_ID}.json").read_text(encoding="utf-8"))
             active_config = back_office_config.bootstrap_published(MAPPING_LOCATION_ID, raw_bootstrap)
-        MAPPING_CONFIG = validate_location_config(active_config, expected_location_id=MAPPING_LOCATION_ID)
-        MAPPING_SERVICE = MappingService(MAPPING_CONFIG)
+        mapping_config = validate_location_config(active_config, expected_location_id=MAPPING_LOCATION_ID)
         SQLITE_READY = True
-        LOGGER.info("Loaded published database mapping location=%s version=%s", MAPPING_CONFIG.location_id, MAPPING_CONFIG.mapping_version)
+        LOGGER.info("Loaded published database mapping location=%s version=%s", mapping_config.location_id, mapping_config.mapping_version)
     except Exception as exc:
         SQLITE_READY = False
         LOGGER.error("Published mapping configuration is unavailable; refusing JSON-only runtime error_type=%s", type(exc).__name__)
@@ -440,7 +487,6 @@ async def load_mapping_foundation() -> None:
     except (StorageConfigurationError, StorageFailure) as exc:
         LOGGER.error("Phase 4 storage is unavailable; prediction service cannot start error_type=%s", type(exc).__name__)
         raise
-    REVIEW_SERVICE = ReviewService(PHASE4_STORAGE, MAPPING_CONFIG)
     SCAN_HISTORY_SERVICE = ScanHistoryService(PHASE4_STORAGE)
 
 
@@ -448,9 +494,9 @@ def _one_line(value: object) -> str:
     return " ".join(str(value).split()).lower()
 
 
-def _safe_model_item_name(value: object, waste_type: str) -> str:
+def _safe_model_item_name(value: object, waste_type: str, *, mapping_runtime: Optional[MappingRuntime] = None) -> str:
     item_name = " ".join(value.split())[:120] if isinstance(value, str) else ""
-    if _configured_object_name_override(item_name):
+    if _configured_object_name_override(item_name, mapping_runtime=mapping_runtime):
         return item_name
     if not item_name or not all(
         char.isspace() or "\u0e01" <= char <= "\u0e3a" or "\u0e40" <= char <= "\u0e4e"
@@ -468,14 +514,14 @@ def _candidate_confidence(value: object) -> Optional[float]:
     return float(value)
 
 
-def _normalize_configured_model_category(category: object, object_name_th: object) -> str:
+def _normalize_configured_model_category(category: object, object_name_th: object, *, mapping_runtime: Optional[MappingRuntime] = None) -> str:
     normalized_category = normalize_waste_category(category)
-    override = _configured_object_name_override(object_name_th)
+    override = _configured_object_name_override(object_name_th, mapping_runtime=mapping_runtime)
     return str(override["waste_category"]) if override else normalized_category
 
 
-def _configured_object_name_override(object_name_th: object) -> Optional[object]:
-    overrides = MAPPING_CONFIG.object_name_overrides if MAPPING_CONFIG else ()
+def _configured_object_name_override(object_name_th: object, *, mapping_runtime: Optional[MappingRuntime] = None) -> Optional[object]:
+    overrides = mapping_runtime.config.object_name_overrides if mapping_runtime else ()
     return configured_object_name_override(object_name_th, overrides)
 
 
@@ -486,6 +532,7 @@ def _normalize_top_candidates(
     primary_category: str,
     primary_subtype: str,
     primary_confidence: float,
+    mapping_runtime: Optional[MappingRuntime] = None,
 ) -> list[dict[str, object]]:
     candidates: list[dict[str, object]] = []
     provided_count = len(raw_candidates) if isinstance(raw_candidates, list) else 0
@@ -500,9 +547,9 @@ def _normalize_top_candidates(
                 continue
             raw_name = candidate.get("object_name_th") or candidate.get("itemNameTh")
             raw_category = candidate.get("waste_category")
-            category = _normalize_configured_model_category(raw_category, raw_name)
+            category = _normalize_configured_model_category(raw_category, raw_name, mapping_runtime=mapping_runtime)
             subtype = normalize_material_subtype(candidate.get("material_subtype"))
-            if override := _configured_object_name_override(raw_name):
+            if override := _configured_object_name_override(raw_name, mapping_runtime=mapping_runtime):
                 subtype = str(override["material_subtype"])
             if category == "pet_bottle" and subtype == "rigid_plastic":
                 category = "plastic"
@@ -514,7 +561,7 @@ def _normalize_top_candidates(
                 )
                 continue
             normalized = {
-                "object_name_th": _safe_model_item_name(raw_name, category),
+                "object_name_th": _safe_model_item_name(raw_name, category, mapping_runtime=mapping_runtime),
                 "waste_category": category,
                 "material_subtype": subtype,
                 "confidence": score,
@@ -604,6 +651,8 @@ def _glass_pet_review_flags(
 
 def _parse_model_response(
     raw: object,
+    *,
+    mapping_runtime: Optional[MappingRuntime] = None,
 ) -> tuple[str, str, str, str, str, bool, bool, float, object, list[dict[str, object]]]:
     """Parse the new contract while accepting the former class response temporarily."""
     text = str(raw).strip()
@@ -627,10 +676,10 @@ def _parse_model_response(
         or response.get("object_name_th")
         or response.get("objectNameTh")
     )
-    waste_type = _normalize_configured_model_category(raw_category, raw_item_name)
-    item_name = _safe_model_item_name(raw_item_name, waste_type)
+    waste_type = _normalize_configured_model_category(raw_category, raw_item_name, mapping_runtime=mapping_runtime)
+    item_name = _safe_model_item_name(raw_item_name, waste_type, mapping_runtime=mapping_runtime)
     material_subtype = normalize_material_subtype(response.get("material_subtype"))
-    if override := _configured_object_name_override(raw_item_name):
+    if override := _configured_object_name_override(raw_item_name, mapping_runtime=mapping_runtime):
         material_subtype = str(override["material_subtype"])
     resin_identification_code = _normalize_resin_identification_code(
         response.get("resin_identification_code")
@@ -657,8 +706,8 @@ def _parse_model_response(
         # Keep an internally contradictory model label from presenting generic
         # rigid plastic as a PET bottle or selecting PET-specific mapping rules.
         waste_type = "plastic"
-    if waste_type == "infectious" and _is_configured_infectious_name(item_name):
-        material_subtype = "infectious"
+    # Validated request-local object overrides already set category/subtype above.
+    # Do not infer an infectious subtype from an additional name heuristic.
     visible_condition = normalize_visible_condition(response.get("visible_condition"))
     if (
         response.get("visible_object_detected") is not False
@@ -686,6 +735,7 @@ def _parse_model_response(
         primary_category=waste_type,
         primary_subtype=material_subtype,
         primary_confidence=confidence,
+        mapping_runtime=mapping_runtime,
     )
     # Unknown is a fallback label, not a stronger material hypothesis than a
     # supported PET candidate for an explicitly named beverage bottle. Promote
@@ -752,8 +802,8 @@ def _parse_model_response(
     )
 
 
-def _parse_validated_model_response(raw: str) -> tuple[str, str, str, str, str, bool, bool, float, object, list[dict[str, object]]]:
-    parsed = _parse_model_response(raw)
+def _parse_validated_model_response(raw: str, *, mapping_runtime: Optional[MappingRuntime] = None) -> tuple[str, str, str, str, str, bool, bool, float, object, list[dict[str, object]]]:
+    parsed = _parse_model_response(raw, mapping_runtime=mapping_runtime)
     normalized_count = len(parsed[-1])
     if normalized_count != 3:
         raise ModelResponseError(
@@ -808,7 +858,8 @@ def _is_no_waste_prediction(raw: object) -> bool:
     return category == "unknown"
 
 
-def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
+def _no_waste_response(*, mapping_runtime: MappingRuntime,
+                       request_id: str, stored_image: Optional[StoredImage],
                        timestamp: str, request_started_at: float,
                        inference_started_at: float, image_save_status: str,
                        storage_error_type: Optional[str],
@@ -823,6 +874,7 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         for score in (0.1, 0.05, 0.0)
     ]
     _safe_inference_record(
+        mapping_runtime=mapping_runtime,
         request_id=request_id, timestamp=timestamp, request_started_at=request_started_at,
         inference_started_at=inference_started_at, stored_image=stored_image,
         image_save_status=image_save_status, storage_error_type=storage_error_type,
@@ -830,7 +882,7 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         material_subtype="unknown", resin_identification_code="unknown",
         visible_condition="unknown", confidence=0.1, has_food_scraps=False,
         has_liquid=False, bin_id=None, bin_number=None, bin_name=None,
-        mapping_version=MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+        mapping_version=mapping_runtime.mapping_version,
         classification_status="invalid_capture", mapping_fallback=False,
         status="no_waste_detected", error_type=None, top_candidates=top_candidates,
         visible_object_detected=False, classification_reason=reason,
@@ -842,7 +894,8 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
     )
     return {
         "request_id": request_id, "prompt_version": _active_prompt_version(),
-        "location_id": MAPPING_LOCATION_ID,
+        "location_id": mapping_runtime.location_id,
+        "kiosk_configuration_version_id": mapping_runtime.configuration_version_id,
         "prediction": {"object_name_th": NO_WASTE_OBJECT_NAME_TH,
             "waste_category": "unknown", "material_subtype": "unknown",
             "visible_object_detected": False,
@@ -856,7 +909,7 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         "material_subtype": "unknown", "confidence": 0.1,
         "top_candidates": top_candidates, "bin_id": None, "bin_number": None,
         "bin_name": None, "mappedBin": None, "mapping_fallback": False,
-        "mapping_reason": "no_waste_detected", "mapping_version": MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+        "mapping_reason": "no_waste_detected", "mapping_version": mapping_runtime.mapping_version,
         "classification_status": "invalid_capture", "status": "no_waste_detected",
         "no_waste_detected": True, "valid_prediction": False,
         "classification_reason": reason,
@@ -866,7 +919,7 @@ def _no_waste_response(*, request_id: str, stored_image: Optional[StoredImage],
         "qwen_input_width": qwen_input_dimensions[0] if qwen_input_dimensions else None,
         "qwen_input_height": qwen_input_dimensions[1] if qwen_input_dimensions else None,
         "retry_message": NO_WASTE_RETRY_MESSAGE_TH,
-        "preparation": _no_preparation("no_waste_detected"),
+        "preparation": _no_preparation("no_waste_detected", mapping_runtime=mapping_runtime),
     }
 
 
@@ -1067,8 +1120,13 @@ def classify_image_bytes(
     mime_type: str,
     *,
     provider: Optional[str] = None,
+    mapping_runtime: Optional[MappingRuntime] = None,
 ) -> dict[str, object]:
-    """Shared image classification path used by /predict and golden evaluation."""
+    """Shared classifier; supply a snapshot for location-specific overrides.
+
+    Without a runtime this is location-neutral parsing (no local aliases), also
+    usable for standalone provider evaluation before application startup.
+    """
     selected_provider = (provider or _active_ai().provider).strip().lower()
     active = _active_ai()
     settings = ai_configuration.AISettings(active.version, selected_provider, active.model, active.timeout_seconds)
@@ -1078,7 +1136,7 @@ def classify_image_bytes(
     parse_started = time.perf_counter()
     try:
         content = _extract_complete_model_content(result)
-        parsed = _parse_validated_model_response(content)
+        parsed = _parse_validated_model_response(content, mapping_runtime=mapping_runtime)
         parse_error = None
     except ModelResponseError as exc:
         parsed = None
@@ -1181,14 +1239,13 @@ def _classification_reason(waste_category: str) -> Optional[str]:
     return None
 
 
-def _no_preparation(reason: str) -> dict[str, object]:
+def _no_preparation(reason: str, *, mapping_runtime: MappingRuntime) -> dict[str, object]:
     """Return a safe contract object with no disposal recommendation."""
 
     version = None
-    if MAPPING_CONFIG is not None:
-        configured_version = MAPPING_CONFIG.preparation.get("version")
-        if isinstance(configured_version, str):
-            version = configured_version
+    configured_version = mapping_runtime.config.preparation.get("version")
+    if isinstance(configured_version, str):
+        version = configured_version
     return {
         "required": False,
         "reason": reason,
@@ -1212,6 +1269,7 @@ def _api_error_response(
     detail: object,
     *,
     status_code: int,
+    mapping_runtime: MappingRuntime,
     resin_identification_code: object = "unknown",
 ) -> JSONResponse:
     """Return a structured error without turning transport failures into unknown waste."""
@@ -1219,7 +1277,8 @@ def _api_error_response(
     content = {
         "request_id": request_id,
         "prompt_version": _active_prompt_version(),
-        "location_id": MAPPING_LOCATION_ID,
+        "location_id": mapping_runtime.location_id,
+        "kiosk_configuration_version_id": mapping_runtime.configuration_version_id,
         "object_name_th": None,
         "waste_category": None,
         "material_subtype": None,
@@ -1230,7 +1289,7 @@ def _api_error_response(
         "bin_number": None,
         "bin_name": None,
         "mappedBin": None,
-        "mapping_version": MAPPING_CONFIG.mapping_version if MAPPING_CONFIG else None,
+        "mapping_version": mapping_runtime.mapping_version,
         "classification_status": "api_error",
         "classificationStatus": "api_error",
         "mapping_fallback": False,
@@ -1244,7 +1303,7 @@ def _api_error_response(
             "glass_pet_review_reason": None,
         },
         "status": "api_error",
-        "preparation": _no_preparation("api_error"),
+        "preparation": _no_preparation("api_error", mapping_runtime=mapping_runtime),
         # Keep FastAPI's existing error envelope key for current proxy/client users.
         "detail": detail,
     }
@@ -1301,6 +1360,7 @@ def _safe_ground_truth_seed(
 
 def _safe_inference_record(
     *,
+    mapping_runtime: MappingRuntime,
     request_id: str,
     timestamp: str,
     request_started_at: float,
@@ -1337,10 +1397,12 @@ def _safe_inference_record(
     qwen_input_width: Optional[int] = None,
     qwen_input_height: Optional[int] = None,
 ) -> None:
+    if mapping_version != mapping_runtime.mapping_version:
+        raise ValueError("Inference record mapping version does not match request snapshot")
     record = {
         "request_id": request_id,
         "timestamp": timestamp,
-        "location_id": MAPPING_LOCATION_ID,
+        "location_id": mapping_runtime.location_id,
         "image_id": stored_image.image_id if stored_image else None,
         "image_path": stored_image.image_path if stored_image else None,
         "image_save_status": image_save_status,
@@ -1366,6 +1428,10 @@ def _safe_inference_record(
         "bin_number": bin_number,
         "bin_name": bin_name,
         "mapping_version": mapping_version,
+        "kiosk_configuration_version_id": mapping_runtime.configuration_version_id,
+        "kiosk_configuration_hash": mapping_runtime.configuration_hash,
+        "configuration_provenance": mapping_runtime.provenance,
+        "rulebook_version": mapping_runtime.config.mapping_rulebook.get("version"),
         "classification_status": classification_status,
         "visible_object_detected": visible_object_detected,
         "classification_reason": classification_reason,
@@ -1421,12 +1487,16 @@ def _require_reviewer(request: Request) -> None:
 
 
 def _review_service_or_error() -> ReviewService:
-    if REVIEW_SERVICE is None:
+    if PHASE4_STORAGE is None:
         raise HTTPException(
             status_code=503,
             detail={"error": "reviewer_service_unavailable"},
         )
-    return REVIEW_SERVICE
+    # One service/snapshot per review operation; predictions never replace it.
+    try:
+        return ReviewService(PHASE4_STORAGE, _load_mapping_runtime().config)
+    except (RuntimeError, MappingConfigError) as exc:
+        raise HTTPException(status_code=503, detail={"error": "reviewer_service_unavailable"}) from exc
 
 
 def _raise_review_http_error(exc: ReviewServiceError) -> None:
@@ -1595,11 +1665,11 @@ def _poc_sources() -> list[tuple[str, Path]]:
 
 
 def _poc_dataset() -> dict[str, object]:
-    if MAPPING_CONFIG is None:
+    if PHASE4_STORAGE is None:
         raise HTTPException(status_code=503, detail={"error": "scan_history_unavailable"})
     try:
-        return build_poc_dataset(_poc_sources(), MAPPING_CONFIG)
-    except OSError as exc:
+        return build_poc_dataset(_poc_sources(), _load_mapping_runtime().config)
+    except (OSError, RuntimeError, MappingConfigError) as exc:
         raise HTTPException(status_code=503, detail={"error": "scan_history_unavailable"}) from exc
 
 
@@ -1669,18 +1739,52 @@ async def health():
     return {"status": "ok", "model": settings.model, "provider": settings.provider}
 
 
+@app.get("/kiosks/{kiosk_id}")
+async def public_kiosk(kiosk_id: str):
+    return kiosk_configuration.public_endpoint(kiosk_id)
+
+
+@app.post("/kiosks/{kiosk_id}/predict")
+async def kiosk_predict(kiosk_id: str, request: Request, file: UploadFile = File(...)):
+    location_id, (version, snapshot, settings) = kiosk_configuration.resolve_endpoint(kiosk_id)
+    request.state.mapping_runtime = MappingRuntime(
+        validate_location_config(snapshot["mapping"], expected_location_id=location_id),
+        configuration_version_id=version["id"], configuration_hash=version["content_hash"],
+        provenance=version["provenance"], ai_settings=settings)
+    token = ai_configuration.request_settings.set(settings)
+    try:
+        return await predict(request, file)
+    finally:
+        ai_configuration.request_settings.reset(token)
+
+
 @app.post("/predict")
 async def predict(request: Request, file: UploadFile = File(...)) -> object:
-    global MAPPING_CONFIG, MAPPING_SERVICE, REVIEW_SERVICE
-    # Resolve the trusted deployment location's current published DB snapshot per scan.
-    active_raw = back_office_config.load_published(MAPPING_LOCATION_ID)
-    refreshed = validate_location_config(active_raw, expected_location_id=MAPPING_LOCATION_ID)
-    MAPPING_CONFIG = refreshed
-    scan_mapper = MappingService(refreshed)
-    scan_version = refreshed.mapping_version
-    MAPPING_SERVICE = scan_mapper
-    if PHASE4_STORAGE is not None:
-        REVIEW_SERVICE = ReviewService(PHASE4_STORAGE, refreshed)
+    try:
+        mapping_runtime = getattr(request.state, "mapping_runtime", None) or _load_mapping_runtime()
+        settings = mapping_runtime.ai_settings or _active_ai()
+        ai_configuration.validate(settings.provider, settings.model, settings.timeout_seconds)
+        provider_router.ensure_inference_allowed(settings)
+        if not SQLITE_READY:
+            raise HTTPException(503, detail={"error": "configuration_storage_unavailable"})
+        if mapping_runtime.configuration_version_id is None:
+            ident, digest = kiosk_configuration.observe_legacy(mapping_runtime.config, settings)
+            mapping_runtime = replace(mapping_runtime, configuration_version_id=ident,
+                                      configuration_hash=digest, provenance="legacy_unknown", ai_settings=settings)
+    except ProviderBlocked as exc:
+        return JSONResponse({"detail": {"error": exc.code}}, status_code=exc.status_code)
+    token = ai_configuration.request_settings.set(settings)
+    try:
+        return await _predict_with_runtime(request, file, mapping_runtime=mapping_runtime)
+    finally:
+        ai_configuration.request_settings.reset(token)
+
+
+async def _predict_with_runtime(request: Request, file: UploadFile, *, mapping_runtime: MappingRuntime) -> object:
+    if mapping_runtime.configuration_version_id is None:
+        raise HTTPException(503, detail={"error": "configuration_provenance_required"})
+    scan_mapper = mapping_runtime.mapper
+    scan_version = mapping_runtime.mapping_version
     request_id = getattr(request.state, "request_id", None) or str(uuid.uuid4())
     request_headers = request.headers if request is not None else {}
     reset_cycle_id = request_headers.get(
@@ -1736,6 +1840,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         storage_error_type = type(exc).__name__
         _storage_diagnostic(request_id, "image_save", exc)
         _safe_inference_record(
+            mapping_runtime=mapping_runtime,
             request_id=request_id,
             timestamp=timestamp,
             request_started_at=request_started_at,
@@ -1764,40 +1869,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
                 "type": type(exc).__name__,
             },
             status_code=503,
+            mapping_runtime=mapping_runtime,
         )
-
-    if MAPPING_SERVICE is None:
-        LOGGER.error("Mapping unavailable request_id=%s", request_id)
-        response = _api_error_response(
-            request_id,
-            {
-                "error": "Mapping configuration is not loaded",
-                "type": "MappingConfigurationUnavailable",
-            },
-            status_code=503,
-        )
-        _safe_inference_record(
-            request_id=request_id,
-            timestamp=timestamp,
-            request_started_at=request_started_at,
-            inference_started_at=None,
-            stored_image=stored_image,
-            image_save_status=image_save_status,
-            storage_error_type=storage_error_type,
-            object_name_th=None,
-            waste_category=None,
-            confidence=None,
-            has_food_scraps=None,
-            bin_id=None,
-            bin_number=None,
-            bin_name=None,
-            mapping_version=scan_version,
-            classification_status="api_error",
-            mapping_fallback=False,
-            status="api_error",
-            error_type="MappingConfigurationUnavailable",
-        )
-        return response
 
     # The original is retained; the crop/resized Qwen input remains in memory only.
     inference_started_at = time.perf_counter()
@@ -1810,6 +1883,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     try:
         classification = await asyncio.to_thread(
             classify_image_bytes, qwen_image_bytes, qwen_mime_type,
+            mapping_runtime=mapping_runtime,
         )
         raw_prediction = str(classification["raw_prediction"])
         parsed_model_response = classification["parsed_model_response"]
@@ -1845,8 +1919,9 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             FALLBACK_METRICS["response_invalid"],
             FALLBACK_METRICS["low_confidence"],
         )
-        response = _api_error_response(request_id, detail, status_code=response_status)
+        response = _api_error_response(request_id, detail, status_code=response_status, mapping_runtime=mapping_runtime)
         _safe_inference_record(
+            mapping_runtime=mapping_runtime,
             request_id=request_id,
             timestamp=timestamp,
             request_started_at=request_started_at,
@@ -1880,6 +1955,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             FALLBACK_METRICS["response_invalid"], FALLBACK_METRICS["low_confidence"], reason[:160],
         )
         _safe_inference_record(
+            mapping_runtime=mapping_runtime,
             request_id=request_id, timestamp=timestamp, request_started_at=request_started_at,
             inference_started_at=inference_started_at, stored_image=stored_image,
             image_save_status=image_save_status, storage_error_type=storage_error_type,
@@ -1891,12 +1967,13 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         )
         return JSONResponse(status_code=200, content={
             "ok": False, "category": None, "needs_review": True,
+            "kiosk_configuration_version_id": mapping_runtime.configuration_version_id,
             "reason": "response_empty_or_invalid_json",
         })
 
     category = parsed_model_response[0]
     confidence = parsed_model_response[7]
-    low_confidence = confidence < (refreshed.confidence_threshold)
+    low_confidence = confidence < mapping_runtime.config.confidence_threshold
     if low_confidence:
         FALLBACK_METRICS["low_confidence"] += 1
     LOGGER.info(
@@ -1910,6 +1987,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     if _is_no_waste_prediction(raw_prediction):
         LOGGER.info("No waste object detected request_id=%s", request_id)
         return _no_waste_response(
+            mapping_runtime=mapping_runtime,
             request_id=request_id, stored_image=stored_image, timestamp=timestamp,
             request_started_at=request_started_at, inference_started_at=inference_started_at,
             image_save_status=image_save_status, storage_error_type=storage_error_type,
@@ -1948,7 +2026,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
     )
     try:
         mapping_decision = scan_mapper.resolve(
-            location_id=MAPPING_LOCATION_ID,
+            location_id=mapping_runtime.location_id,
             waste_category=waste_type,
             confidence=confidence,
             object_name_th=item_name_th,
@@ -1959,7 +2037,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
             medicine_remaining=medicine_remaining,
         )
         preparation_decision = scan_mapper.resolve_preparation(
-            location_id=MAPPING_LOCATION_ID,
+            location_id=mapping_runtime.location_id,
             waste_category=waste_type,
             has_food_scraps=has_food_scraps,
             has_liquid=has_liquid,
@@ -1975,9 +2053,11 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
                 "type": type(exc).__name__,
             },
             status_code=500,
+            mapping_runtime=mapping_runtime,
             resin_identification_code=resin_identification_code,
         )
         _safe_inference_record(
+            mapping_runtime=mapping_runtime,
             request_id=request_id,
             timestamp=timestamp,
             request_started_at=request_started_at,
@@ -2036,7 +2116,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         mappingFallback=mapping_decision.mapping_fallback,
         mappingRuleName=mapping_decision.mapping_rule_name,
         confidenceThresholdUsed=mapping_decision.confidence_threshold_used,
-        locationId=MAPPING_LOCATION_ID,
+        locationId=mapping_runtime.location_id,
         mappingVersion=mapping_decision.mapping_version,
     )
     _trace_scan_event(
@@ -2049,7 +2129,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         containerBinNumber=(preparation_decision.container_disposal or {}).get("bin_number"),
         mappedBinId=mapping_decision.bin_id,
         mappedBinNumber=mapping_decision.bin_number,
-        locationId=MAPPING_LOCATION_ID,
+        locationId=mapping_runtime.location_id,
         mappingVersion=mapping_decision.mapping_version,
     )
     mapped_waste_type = mapping_key_used or "general"
@@ -2102,7 +2182,8 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "model": _active_ai().model,
         "prompt_version": _active_prompt_version(),
         "request_id": request_id,
-        "location_id": MAPPING_LOCATION_ID,
+        "location_id": mapping_runtime.location_id,
+        "kiosk_configuration_version_id": mapping_runtime.configuration_version_id,
         "object_name_th": item_name_th,
         "waste_category": waste_type,
         "material_subtype": material_subtype,
@@ -2161,6 +2242,7 @@ async def predict(request: Request, file: UploadFile = File(...)) -> object:
         "total_latency_ms": _elapsed_ms(request_started_at),
     }
     _safe_inference_record(
+        mapping_runtime=mapping_runtime,
         request_id=request_id,
         timestamp=timestamp,
         request_started_at=request_started_at,

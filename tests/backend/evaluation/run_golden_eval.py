@@ -59,7 +59,10 @@ def run_provider(provider: str, labels: dict, mapper: MappingService, location_i
         path = GOLDEN_DIR / filename
         started = time.perf_counter()
         try:
-            result = classifier.classify_image_bytes(path.read_bytes(), "image/jpeg", provider=provider)
+            result = classifier.classify_image_bytes(
+                path.read_bytes(), "image/jpeg", provider=provider,
+                mapping_runtime=classifier.MappingRuntime(mapper.config),
+            )
             latency_ms = round((time.perf_counter() - started) * 1000, 3)
             parsed = result["parsed_model_response"]
             if parsed is None:

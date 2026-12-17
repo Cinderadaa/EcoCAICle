@@ -28,6 +28,7 @@ class NoWasteCaptureRegressionTest(unittest.TestCase):
         self.assertTrue(app._is_no_waste_prediction(raw_model_response))
         with patch.object(app, "_safe_inference_record"):
             result = app._no_waste_response(
+                mapping_runtime=app.MappingRuntime(self.mapper.config),
                 request_id=fixture["request_id"], stored_image=None,
                 timestamp="2026-11-04T00:00:00Z", request_started_at=1.0,
                 inference_started_at=1.1, image_save_status="saved",

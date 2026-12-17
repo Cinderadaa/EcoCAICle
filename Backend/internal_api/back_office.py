@@ -10,7 +10,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr, ValidationError
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, ValidationError
 
 from . import authorization as auth
 from . import admin_auth as local_auth
@@ -18,6 +18,7 @@ from . import ai_configuration as config
 from .provider_policy import ProviderBlocked
 from . import corporate_auth
 from . import back_office_config as mapping_config_api
+from . import kiosk_configuration as kiosk
 
 router = APIRouter()
 
@@ -55,8 +56,40 @@ async def parse_body(request: Request, model):
         raise HTTPException(422, detail={"error": "invalid_request"})
 
 
+class RulebookPreviewPayload(StrictPayload):
+    rows: Optional[list] = None
+    filename: Optional[StrictStr] = Field(default=None, max_length=128)
+    content_base64: Optional[StrictStr] = None
+
+
 class ConfigPayload(StrictPayload):
     config: dict
+
+
+class PublicationConfirmation(StrictPayload):
+    confirmed: StrictBool
+    content_hash: StrictStr = Field(min_length=64, max_length=64)
+    expected_previous_version: Optional[StrictStr] = Field(...)
+
+
+class MappingPublicationPayload(PublicationConfirmation):
+    config: dict
+
+
+class KioskDraftPayload(StrictPayload):
+    mapping_version: StrictStr
+    ai_configuration_version: StrictInt = Field(ge=1)
+    expected_revision: StrictInt = Field(ge=0)
+
+
+class KioskActivationPayload(StrictPayload):
+    confirmed: StrictBool
+    content_hash: StrictStr = Field(min_length=64, max_length=64)
+    expected_revision: StrictInt = Field(ge=0)
+
+
+class KioskPublicationPayload(KioskActivationPayload):
+    expected_draft_revision: StrictInt = Field(ge=1)
 
 
 class SimulationPayload(StrictPayload):
@@ -150,6 +183,14 @@ async def deactivate_bin(request: Request, location_id: str, bin_id: str):
     return mapping_config_api.deactivate_bin(location_id, bin_id, identity.audit_actor, identity.username)
 
 
+@router.post("/admin/locations/{location_id}/rulebook/preview")
+async def preview_rulebook(request: Request, location_id: str):
+    auth.require_admin(request)
+    from .rulebook_creation import preview
+    payload = await parse_body(request, RulebookPreviewPayload)
+    return preview(location_id, payload.model_dump(exclude_none=True))
+
+
 @router.put("/admin/locations/{location_id}/draft")
 async def save_mapping_draft(request: Request, location_id: str):
     identity = auth.require_admin(request)
@@ -174,8 +215,10 @@ async def simulate_mapping(request: Request, location_id: str):
 @router.post("/admin/locations/{location_id}/publish")
 async def publish_mapping(request: Request, location_id: str):
     identity = auth.require_admin(request)
-    payload = await parse_body(request, ConfigPayload)
-    return mapping_config_api.publish(location_id, payload.config, identity.audit_actor, identity.username)
+    payload = await parse_body(request, MappingPublicationPayload)
+    return mapping_config_api.publish(location_id, payload.config, identity.audit_actor, identity.username,
+                                      confirmed=payload.confirmed, expected_previous_version=payload.expected_previous_version,
+                                      content_hash=payload.content_hash)
 
 
 @router.get("/admin/locations/{location_id}/versions")
@@ -191,10 +234,66 @@ async def rollback_mapping(request: Request, location_id: str, version: str):
     chosen = next((v for v in versions if v["version"] == version and v["config_json"]), None)
     if not chosen:
         raise HTTPException(404, detail={"error": "mapping_version_not_found"})
+    confirmation = await parse_body(request, PublicationConfirmation)
     config = json.loads(chosen["config_json"])
+    kiosk._confirmed(confirmation.confirmed, confirmation.content_hash, kiosk.content_hash(config))
     config["mapping_version"] = f"{version}-rollback-{time.time_ns()}"
     config["mapping_rulebook"]["version"] = config["mapping_version"]
-    return mapping_config_api.publish(location_id, config, identity.audit_actor, identity.username)
+    return mapping_config_api.publish(location_id, config, identity.audit_actor, identity.username,
+                                      confirmed=True, expected_previous_version=confirmation.expected_previous_version,
+                                      content_hash=kiosk.content_hash(config))
+
+
+# Existing administrator role is global. No location ACL is inferred from a
+# browser location ID; these administrative resources are explicitly scoped in SQL.
+@router.get("/admin/locations/{location_id}/kiosk")
+async def kiosk_settings(request: Request, location_id: str):
+    auth.require_admin(request)
+    return kiosk.get(location_id)
+
+
+@router.put("/admin/locations/{location_id}/kiosk/draft")
+async def kiosk_draft(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, KioskDraftPayload)
+    return kiosk.save_draft(location_id, payload.mapping_version, payload.ai_configuration_version,
+                           payload.expected_revision, identity.audit_actor)
+
+
+@router.post("/admin/locations/{location_id}/kiosk/validate")
+async def kiosk_validate(request: Request, location_id: str):
+    auth.require_admin(request)
+    return kiosk.validate_draft(location_id)
+
+
+@router.post("/admin/locations/{location_id}/kiosk/publish")
+async def kiosk_publish(request: Request, location_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, KioskPublicationPayload)
+    return kiosk.publish(location_id, payload.expected_draft_revision, payload.expected_revision,
+                         payload.content_hash, payload.confirmed, identity.audit_actor)
+
+
+@router.get("/admin/locations/{location_id}/kiosk/versions")
+async def kiosk_versions(request: Request, location_id: str):
+    auth.require_admin(request)
+    return {"items": kiosk.versions(location_id)}
+
+
+@router.post("/admin/locations/{location_id}/kiosk/versions/{version_id}/rollback")
+async def kiosk_rollback(request: Request, location_id: str, version_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, KioskActivationPayload)
+    return kiosk.transition(location_id, version_id, payload.expected_revision, payload.content_hash,
+                            payload.confirmed, identity.audit_actor)
+
+
+@router.post("/admin/locations/{location_id}/kiosk/versions/{version_id}/deactivate")
+async def kiosk_deactivate(request: Request, location_id: str, version_id: str):
+    identity = auth.require_admin(request)
+    payload = await parse_body(request, KioskActivationPayload)
+    return kiosk.transition(location_id, version_id, payload.expected_revision, payload.content_hash,
+                            payload.confirmed, identity.audit_actor, "deactivate")
 
 
 @router.post("/auth/sso-start")

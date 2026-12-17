@@ -20,7 +20,6 @@ from internal_api import azure_openai as azure, provider_router, provider_policy
 from internal_api.database import initialize_database, connect_database, seed_reference_data
 from internal_api.inference_storage import InferenceStorage, StorageConfig
 from internal_api.mapping_config import load_location_config, DEFAULT_CONFIG_DIRECTORY
-from internal_api.mapping_service import MappingService
 import tests.backend.integration.test_back_office as harness
 
 
@@ -266,10 +265,11 @@ class ProviderIntegrationTest(unittest.TestCase):
         storage = InferenceStorage(StorageConfig(root=self.root / "images")); storage.initialize()
         mapping = load_location_config("ICT-001")
         seed_reference_data(mapping, DEFAULT_CONFIG_DIRECTORY / "ICT-001.json")
+        app.back_office_config.bootstrap_published("ICT-001", json.loads((DEFAULT_CONFIG_DIRECTORY / "ICT-001.json").read_text()))
+        config.save("azure_openai", DEPLOYMENT, 45, 1, "fixture-admin")
         token = config.request_settings.set(self.azure_settings())
         try:
-            with patch.object(app, "PHASE4_STORAGE", storage), patch.object(app, "MAPPING_CONFIG", mapping), \
-                 patch.object(app, "MAPPING_SERVICE", MappingService(mapping)), patch.object(app, "SQLITE_READY", True), \
+            with patch.object(app, "PHASE4_STORAGE", storage), patch.object(app, "SQLITE_READY", True), \
                  patch.object(app.back_office_config, "load_published", return_value=json.loads((DEFAULT_CONFIG_DIRECTORY / "ICT-001.json").read_text())), \
                  patch("urllib.request.OpenerDirector.open", return_value=FakeResponse(envelope())) as network, \
                  patch.object(app, "_post_json", side_effect=AssertionError("No Qwen fallback")):

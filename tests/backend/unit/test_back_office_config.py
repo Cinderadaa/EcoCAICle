@@ -18,7 +18,8 @@ class BackOfficeConfigurationTest(unittest.TestCase):
   save_draft('ICT-001',draft,'test-admin'); self.assertTrue(validate_draft('ICT-001',draft)['valid'])
   decision=validate_draft('ICT-001',draft,{'waste_category':'pet_bottle','confidence':0.9,'material_subtype':'pet_bottle'})['decision']
   self.assertEqual(decision['mapping_version'],'ict-test-v2')
-  result=publish('ICT-001',draft,'test-admin'); self.assertEqual(result['mapping_version'],'ict-test-v2')
+  from internal_api.kiosk_configuration import content_hash
+  result=publish('ICT-001',draft,'test-admin',confirmed=True,expected_previous_version=self.raw['mapping_version'],content_hash=content_hash(draft)); self.assertEqual(result['mapping_version'],'ict-test-v2')
   versions=history('ICT-001'); self.assertEqual(len(versions),2)
   self.assertEqual(versions[0]['config_json'] and json.loads(versions[0]['config_json'])['mapping_version'],'ict-test-v2')
   db=connect_database(); current=db.execute("SELECT version FROM mapping_versions WHERE location_id='ICT-001' AND retired_at IS NULL").fetchone()[0]; db.close()
@@ -56,7 +57,8 @@ class BackOfficeConfigurationTest(unittest.TestCase):
 
  def test_failed_publish_leaves_prior_active_snapshot_unchanged(self):
   broken=json.loads(json.dumps(self.raw)); broken['mapping_version']='broken-v2'; broken['bins'][0]['bin_name']='wrong'
-  with self.assertRaises(Exception): publish('ICT-001',broken,'test-admin')
+  from internal_api.kiosk_configuration import content_hash
+  with self.assertRaises(Exception): publish('ICT-001',broken,'test-admin',confirmed=True,expected_previous_version=self.raw['mapping_version'],content_hash=content_hash(broken))
   db=connect_database(); row=db.execute("SELECT version FROM mapping_versions WHERE location_id='ICT-001' AND retired_at IS NULL").fetchone(); db.close()
   self.assertEqual(row['version'],self.raw['mapping_version'])
 

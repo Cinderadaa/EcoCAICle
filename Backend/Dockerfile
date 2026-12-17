@@ -56,7 +56,7 @@ RUN --mount=type=secret,id=local_ca,required=false \
     fi
 
 # Explicit production-only source list; root tests/, examples/, and docs/ are not in this build context.
-COPY internal_api/app.py internal_api/historical_poc.py internal_api/mapping_config.py internal_api/mapping_service.py internal_api/model_request.py internal_api/inference_storage.py internal_api/review_service.py internal_api/scan_history.py internal_api/database.py internal_api/admin_auth.py internal_api/authorization.py internal_api/web_security.py internal_api/ai_configuration.py internal_api/back_office.py internal_api/back_office_config.py internal_api/azure_openai.py internal_api/provider_router.py internal_api/provider_policy.py internal_api/server_credentials.py internal_api/corporate_auth.py ./internal_api/
+COPY internal_api/app.py internal_api/historical_poc.py internal_api/mapping_config.py internal_api/mapping_service.py internal_api/model_request.py internal_api/inference_storage.py internal_api/review_service.py internal_api/scan_history.py internal_api/database.py internal_api/admin_auth.py internal_api/authorization.py internal_api/web_security.py internal_api/ai_configuration.py internal_api/back_office.py internal_api/back_office_config.py internal_api/kiosk_configuration.py internal_api/azure_openai.py internal_api/provider_router.py internal_api/provider_policy.py internal_api/server_credentials.py internal_api/corporate_auth.py ./internal_api/
 COPY internal_api/config ./internal_api/config
 COPY internal_api/schema ./internal_api/schema/
 

@@ -10,7 +10,7 @@ from typing import Any, Mapping, Optional, Union
 
 DatabasePath = Union[str, Path]
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 BUSY_TIMEOUT_MS = 10_000
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "v1.sql"
 CORE_TABLES = frozenset({
@@ -27,6 +27,11 @@ CORE_TABLES = frozenset({
     "corporate_oauth_transactions",
     "corporate_sessions",
     "mapping_drafts",
+    "kiosk_endpoints",
+    "kiosk_configuration_versions",
+    "kiosk_configuration_drafts",
+    "kiosk_activation_events",
+    "rulebook_publications",
 })
 
 
@@ -138,6 +143,18 @@ def initialize_database(database_path: Optional[DatabasePath] = None) -> Path:
                     + "\nINSERT INTO schema_migrations (version, name) "
                       "VALUES (4, 'back_office_published_configuration_v4') "
                       "ON CONFLICT(version) DO NOTHING;\nCOMMIT;"
+                )
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+
+        if 5 not in applied_versions:
+            schema_sql = SCHEMA_PATH.with_name("v5.sql").read_text(encoding="utf-8")
+            try:
+                connection.executescript(
+                    "BEGIN IMMEDIATE;\n" + schema_sql
+                    + "\nINSERT INTO schema_migrations(version,name) VALUES(5,'versioned_kiosk_configuration_v5');\nCOMMIT;"
                 )
             except Exception:
                 if connection.in_transaction:
@@ -354,8 +371,8 @@ def persist_scan_record(
             """
             INSERT INTO scans (
                 id, location_id, mapping_version_id, captured_at,
-                status, classification_status, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                status, classification_status, source, kiosk_configuration_version_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request_id,
@@ -365,8 +382,15 @@ def persist_scan_record(
                 status,
                 classification_status,
                 str(record.get("source") or source),
+                record.get("kiosk_configuration_version_id"),
             ),
         )
+
+        if record.get("kiosk_configuration_version_id"):
+            version = connection.execute("SELECT snapshot_json FROM kiosk_configuration_versions WHERE id=?", (record["kiosk_configuration_version_id"],)).fetchone()
+            ai = json.loads(version["snapshot_json"])["ai"]
+            if (model_provider, record.get("model_identifier"), record.get("configuration_version")) != (ai["provider"], ai["model"], ai["version"]):
+                raise ValueError("Scan AI provenance does not match configuration snapshot")
 
         if stored_image is not None:
             image_key = str(getattr(stored_image, "image_id", "") or "")

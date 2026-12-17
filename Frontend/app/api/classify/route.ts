@@ -20,22 +20,18 @@ function tracePrediction(event: string, cycleId: string, details: object = {}) {
   });
 }
 
-function proxyApiError(requestId: string, detail: object, status = 502) {
-  return NextResponse.json(
-    createProxyApiErrorEnvelope({
-      requestId,
-      locationId: LOCATION_ID,
-      detail,
-    }),
-    { status },
-  );
-}
-
 export async function POST(req: Request) {
+  const routed = new URL(req.url).pathname.match(/^\/api\/kiosk\/([A-Za-z0-9_-]{32})\/classify$/);
+  const kioskPath = new URL(req.url).pathname.startsWith('/api/kiosk/');
+  if (kioskPath && !routed) return NextResponse.json({error:'kiosk_not_found'}, {status:404});
+  let locationId = routed ? '' : LOCATION_ID;
+  function proxyApiError(requestId: string, detail: object, status = 502) {
+    return NextResponse.json(createProxyApiErrorEnvelope({requestId, locationId, detail}), {status});
+  }
   const requestId = randomUUID();
   const cycleId = req.headers.get("x-scan-cycle-id") || "unknown";
   const resetCycleId = req.headers.get("x-reset-cycle-id") || cycleId;
-  const upstreamUrl = `${MODEL_BASE_URL}/predict`;
+  const upstreamUrl = routed ? `${MODEL_BASE_URL}/kiosks/${routed[1]}/predict` : `${MODEL_BASE_URL}/predict`;
   const startedAt = Date.now();
   let upstreamTimedOut = false;
   let upstreamTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -48,6 +44,11 @@ export async function POST(req: Request) {
   });
 
   try {
+    if (routed) {
+      const metadata = await fetch(`${MODEL_BASE_URL}/kiosks/${routed[1]}`, {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(15000)});
+      if (!metadata.ok) return NextResponse.json(await metadata.json(), {status:metadata.status});
+      locationId = (await metadata.json()).location_id;
+    }
     const contentLength = Number(req.headers.get("content-length"));
     if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BYTES) {
       return NextResponse.json(

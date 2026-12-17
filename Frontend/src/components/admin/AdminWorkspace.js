@@ -8,7 +8,7 @@ import AdminLogout from '../AdminLogout';
 const Workspace = createContext(null);
 export const useWorkspace = () => useContext(Workspace);
 export const sections = [
-  ['การตั้งค่า', [['ตั้งค่า AI','/back-office','sliders'],['สถานที่','/back-office/locations','pin'],['จัดการถัง','/back-office/bins','bin'],['กฎการคัดแยก','/back-office/rulebooks','book']]],
+  ['การตั้งค่า', [['ตั้งค่า AI','/back-office','sliders'],['สถานที่','/back-office/locations','pin'],['จัดการถัง','/back-office/bins','bin'],['กฎการคัดแยก','/back-office/rulebooks','book'],['การตั้งค่า Kiosk','/back-office/kiosk','sliders']]],
   ['งานประจำวัน', [['ประวัติการคัดแยก','/back-office/scan-history','history'],['ตรวจผล','/review','check'],['รายการที่ต้องแก้ไข','/review/errors','alert']]],
   ['ผู้ดูแลระบบ', [['บันทึกการเปลี่ยนแปลง','/back-office/audit-logs','list']]],
 ];

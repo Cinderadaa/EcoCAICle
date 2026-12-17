@@ -36,7 +36,7 @@ class DatabaseBootstrapTest(unittest.TestCase):
                     [tuple(row) for row in connection.execute(
                         "SELECT version, name FROM schema_migrations"
                     )],
-                    [(1, "initial_schema_v1"), (2, "development_back_office_v2"), (3, "corporate_oauth_sessions_v3"), (4, "back_office_published_configuration_v4")],
+                    [(1, "initial_schema_v1"), (2, "development_back_office_v2"), (3, "corporate_oauth_sessions_v3"), (4, "back_office_published_configuration_v4"), (5, "versioned_kiosk_configuration_v5")],
                 )
                 self.assertEqual(
                     connection.execute("PRAGMA journal_mode").fetchone()[0].lower(),
@@ -71,7 +71,7 @@ class DatabaseBootstrapTest(unittest.TestCase):
                     initialize_database(database_path)
             connection = connect_database(database_path)
             try:
-                self.assertEqual(connection.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 4)
+                self.assertEqual(connection.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 5)
             finally:
                 connection.close()
 

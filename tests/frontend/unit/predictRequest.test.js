@@ -7,6 +7,17 @@ import {
   requestPrediction,
 } from '../../../Frontend/src/lib/predictRequest.js';
 
+test('routed Kiosk capture uses its endpoint and does not send a Location override', async () => {
+  const endpoint='/api/kiosk/'+'a'.repeat(32)+'/classify';
+  const calls=[];
+  await requestPrediction({endpoint,imageBlob:new Blob(['capture']),controller:new AbortController(),
+    fetchImpl:async(url,options)=>{calls.push([url,options]);return Response.json({ok:true});}});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],endpoint);
+  assert.deepEqual([...calls[0][1].body.keys()],['file']);
+  assert.equal(calls[0][1].headers.location_id,undefined);
+});
+
 test('browser prediction deadline is 180 seconds', () => {
   assert.equal(PREDICT_TIMEOUT_MS, 180_000);
 });

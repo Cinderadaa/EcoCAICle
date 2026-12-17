@@ -35,6 +35,7 @@ export async function requestPrediction({
   resetCycleId = cycleId,
   timeoutMs = PREDICT_TIMEOUT_MS,
   fetchImpl = fetch,
+  endpoint = '/api/classify',
   onStart = () => {},
   onResponse = () => {},
 }) {
@@ -50,12 +51,12 @@ export async function requestPrediction({
 
   try {
     tracePrediction('prediction request URL', cycleId, {
-      url: '/api/classify',
+      url: endpoint,
       method: 'POST',
       timeoutMs,
     });
     onStart();
-    const response = await fetchImpl('/api/classify', {
+    const response = await fetchImpl(endpoint, {
       method: 'POST',
       body: formData,
       headers: {

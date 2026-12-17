@@ -247,7 +247,7 @@ class BackOfficeTest(unittest.TestCase):
         class Review:
             def submit(self, request_id, payload):
                 return {"request_id": request_id, "reviewer_id": payload["reviewer_id"]}
-        with patch.object(application, "REVIEW_SERVICE", Review()):
+        with patch.object(application, "_review_service_or_error", return_value=Review()):
             status, _, body = self.call("POST", "/review/annotations/test", {"reviewer_id": "forged-user"})
             self.assertEqual(status, 200)
             self.assertEqual(body["reviewer_id"], "dev.admin")
@@ -322,7 +322,7 @@ class BackOfficeMigrationTest(unittest.TestCase):
             initialize_database(path); initialize_database(path)
             connection = connect_database(path)
             self.assertEqual(connection.execute("SELECT id FROM scans").fetchone()[0], "scan")
-            self.assertEqual(connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0], 4)
+            self.assertEqual(connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0], 5)
             self.assertEqual(connection.execute("SELECT count(*) FROM admin_users").fetchone()[0], 0)
             connection.close()
 

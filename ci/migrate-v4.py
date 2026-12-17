@@ -10,12 +10,14 @@ import os
 import sqlite3
 from pathlib import Path
 
-from internal_api.database import initialize_database
+from internal_api.database import initialize_database, SCHEMA_VERSION
 from internal_api.mapping_config import validate_location_config
 from internal_api import back_office_config
 
 
 def main():
+    if SCHEMA_VERSION != 4:
+        raise RuntimeError("This v4 migration tool requires a schema-v4 release; refusing any writes")
     if os.environ.get("ECOAICLE_APPROVE_V4_MIGRATION") != "1":
         raise RuntimeError("Explicit migration approval required")
     path = Path(os.environ["ECOAICLE_DATABASE_PATH"]).resolve(strict=True)

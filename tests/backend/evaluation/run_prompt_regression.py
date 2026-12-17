@@ -65,7 +65,7 @@ def run(output: Optional[Path] = None) -> dict[str, Any]:
         if not image.is_file():
             raise FileNotFoundError(f"Regression image is missing: {image}")
         raw = _request(image)["raw"]
-        category, name, subtype, resin, condition, scraps, liquid, confidence, raw_category, candidates = api._parse_model_response(raw)
+        category, name, subtype, resin, condition, scraps, liquid, confidence, raw_category, candidates = api._parse_model_response(raw, mapping_runtime=api.MappingRuntime(location))
         decision = mapper.resolve(
             location_id=location.location_id,
             waste_category=category,

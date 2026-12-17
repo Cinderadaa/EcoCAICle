@@ -104,8 +104,10 @@ def backend():
          patch.object(corporate_auth, '_oauth_profile', return_value=(client_id, callback_uri)), \
          patch.object(corporate_auth, '_exchange_code', side_effect=exchange), \
          patch.object(corporate_auth, '_get_user_profile', side_effect=userinfo):
-        uvicorn.run("internal_api.app:app", host="127.0.0.1", port=int(os.environ["ECOAICLE_E2E_BACKEND_PORT"]),
-                    proxy_headers=False, log_level="warning")
+        from configuration_ai_fixture import complete
+        with patch.object(app.provider_router, 'complete', side_effect=complete):
+            uvicorn.run("internal_api.app:app", host="127.0.0.1", port=int(os.environ["ECOAICLE_E2E_BACKEND_PORT"]),
+                        proxy_headers=False, log_level="warning")
 
 
 def main():

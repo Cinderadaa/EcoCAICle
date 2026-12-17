@@ -53,7 +53,7 @@ export default function AIConfigurationPage() {
       ]);
       setConfig(saved);
       setHistory(events.items || []);
-      setMessage('บันทึกการตั้งค่าแล้ว คำขอถัดไปจะใช้ผู้ให้บริการและโมเดลใหม่นี้ โดยไม่ต้องเริ่มระบบใหม่');
+      setMessage('บันทึกการตั้งค่าแล้ว — Kiosk ที่มี snapshot ใช้งานอยู่จะยังใช้ค่าเดิมจนกว่าจะเผยแพร่การตั้งค่า Kiosk ใหม่');
     } catch (error) {
       setMessage(`${error.message}${error.status === 409 ? ' โหลดการตั้งค่าล่าสุดก่อนลองอีกครั้ง' : ''}`);
     } finally {

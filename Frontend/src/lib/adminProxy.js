@@ -35,7 +35,8 @@ export async function proxyAdmin(request, path) {
     upstream.search = new URL(request.url).search;
     const response = await fetch(upstream, {
       method, headers, cache: 'no-store', redirect: 'error',
-      body: method === 'GET' ? undefined : await boundedText(request),
+      body: method === 'GET' ? undefined : await boundedText(request,
+        /^\/admin\/locations\/[A-Za-z0-9._-]+\/(?:draft|validate|simulate|publish|rulebook\/preview)$/.test(path) ? 1_048_576 : 8192),
       signal: AbortSignal.timeout(15_000),
     });
     const output = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

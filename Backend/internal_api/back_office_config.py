@@ -161,7 +161,9 @@ def validate_draft(location_id,config,simulate=None):
     matched=decision.mapping_rule_name or next((r.get("id") for r in validated.mapping_rulebook.get("ordered_rules",()) if r.get("mapping_reason")==decision.mapping_reason),None)
     return {"valid":True,"decision":decision.to_dict(),"matched_rule":matched,"preparation":preparation.to_dict(),"fallback_reason":decision.mapping_reason if decision.mapping_fallback else None,"warnings":warnings}
 
-def publish(location_id,config,actor,actor_display=None):
+def publish(location_id,config,actor,actor_display=None,*,confirmed=False,expected_previous_version=None,content_hash=None):
+    from . import kiosk_configuration as kiosk
+    kiosk._confirmed(confirmed, content_hash, kiosk.content_hash(config))
     if not isinstance(config,dict) or config.get("location_id")!=location_id: raise HTTPException(422,detail={"error":"draft_location_mismatch"})
     try: validated=validate_location_config(config,expected_location_id=location_id)
     except (MappingConfigError,TypeError,ValueError) as exc: _invalid(exc)
@@ -169,6 +171,7 @@ def publish(location_id,config,actor,actor_display=None):
     try:
         db.execute("BEGIN IMMEDIATE"); loc=db.execute("SELECT * FROM locations WHERE id=?",(location_id,)).fetchone()
         if not loc or not loc["active"]: raise HTTPException(422,detail={"error":"location_inactive_or_missing"})
+        kiosk.validate_mapping(db, location_id, config)
         if validated.location_name != loc["name"]: raise HTTPException(422,detail={"error":"configuration_location_name_mismatch"})
         rows=db.execute("SELECT id,bin_number,name,active FROM bins WHERE location_id=?",(location_id,)).fetchall()
         if set(validated.bins)!={r["id"] for r in rows}: raise HTTPException(422,detail={"error":"configuration_bins_must_match_database"})
@@ -179,11 +182,13 @@ def publish(location_id,config,actor,actor_display=None):
         if not version or len(version)>100: raise HTTPException(422,detail={"error":"invalid_mapping_version"})
         version_id=mapping_version_row_id(location_id,version)
         prior=db.execute("SELECT version FROM mapping_versions WHERE location_id=? AND activated_at IS NOT NULL AND retired_at IS NULL",(location_id,)).fetchone()
+        if (prior["version"] if prior else None) != expected_previous_version: raise HTTPException(409,detail={"error":"mapping_publication_conflict"})
         if prior and prior["version"]==version: raise HTTPException(409,detail={"error":"mapping_version_must_change"})
         normalized=json.loads(_json(config)); digest=hashlib.sha256(_json(normalized).encode()).hexdigest(); now=db.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
         db.execute("UPDATE mapping_versions SET retired_at=? WHERE location_id=? AND activated_at IS NOT NULL AND retired_at IS NULL",(now,location_id))
         db.execute("INSERT INTO mapping_versions(id,location_id,version,rules_hash,activated_at,config_json) VALUES(?,?,?,?,?,?)",(version_id,location_id,version,digest,now,_json(normalized)))
-        db.execute("DELETE FROM mapping_drafts WHERE location_id=?",(location_id,)); _audit(db,actor,"publish","rulebook",location_id,{"previous_version":prior["version"] if prior else None,"published_version":version},actor_display); db.commit()
+        db.execute("INSERT INTO rulebook_publications(id,mapping_version_id,location_id,content_hash,publisher,confirmed_at) VALUES(?,?,?,?,?,?)",(version_id,version_id,location_id,digest,actor,now))
+        db.execute("DELETE FROM mapping_drafts WHERE location_id=?",(location_id,)); _audit(db,actor,"publish","rulebook",location_id,{"previous_version":prior["version"] if prior else None,"published_version":version,"content_hash":digest,"publication_provenance":"admin_self_published"},actor_display); db.commit()
         return {"location_id":location_id,"mapping_version":version,"published_at":now,"config":normalized}
     except sqlite3.IntegrityError:
         if db.in_transaction: db.rollback()
@@ -195,7 +200,7 @@ def publish(location_id,config,actor,actor_display=None):
 
 def history(location_id):
     db=connect_database()
-    try: return [dict(r) for r in db.execute("SELECT id,location_id,version,rules_hash,activated_at,retired_at,config_json FROM mapping_versions WHERE location_id=? ORDER BY activated_at DESC,version DESC",(location_id,))]
+    try: return [dict(r) for r in db.execute("SELECT mv.id,mv.location_id,mv.version,mv.rules_hash,mv.activated_at,mv.retired_at,mv.config_json,p.publisher,p.confirmed_at,CASE WHEN p.id IS NULL THEN 'legacy_unknown' ELSE 'admin_self_published' END AS publication_provenance FROM mapping_versions mv LEFT JOIN rulebook_publications p ON p.mapping_version_id=mv.id WHERE mv.location_id=? ORDER BY mv.activated_at DESC,mv.version DESC",(location_id,))]
     finally: db.close()
 
 def bootstrap_published(location_id,config):
@@ -220,7 +225,7 @@ def load_published(location_id):
     finally: db.close()
 
 def _safe_audit_detail(raw):
-    allowed={"actor_display","previous","new","name","active","location_id","mapping_version","previous_version","published_version","provider","model","timeout_seconds","version","ok","blocked_reason","bin_number","display_order","color","timezone","description","waste_stream"}
+    allowed={"actor_display","previous","new","name","active","location_id","mapping_version","previous_version","published_version","provider","model","timeout_seconds","version","ok","blocked_reason","bin_number","display_order","color","timezone","description","waste_stream","content_hash","publication_provenance","configuration_version_id","revision"}
     hidden=re.compile(r"secret|token|password|credential|authorization|api.?key",re.I)
     def clean(value,depth=0):
         if depth>4:return None

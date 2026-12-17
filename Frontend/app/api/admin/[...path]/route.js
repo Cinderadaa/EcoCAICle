@@ -8,8 +8,15 @@ function allowedPath(params, method) {
     PUT: ['ai/configuration'], POST: ['ai/test-connection'],
   };
   const configPath = /^locations\/[A-Za-z0-9._-]+(?:\/bins(?:\/[A-Za-z0-9._-]+)?|\/(?:draft|validate|simulate|publish)|\/versions(?:\/[A-Za-z0-9._-]+\/rollback)?)?$/;
+  const kioskBase = 'locations/[A-Za-z0-9._-]+/kiosk';
+  const kioskAllowed = {
+    GET: new RegExp(`^${kioskBase}(?:/versions)?$`),
+    PUT: new RegExp(`^${kioskBase}/draft$`),
+    POST: new RegExp(`^${kioskBase}/(?:validate|publish|versions/[A-Za-z0-9_-]+/rollback)$`),
+  };
+  const rulebookPreview = method === 'POST' && /^locations\/[A-Za-z0-9._-]+\/rulebook\/preview$/.test(path);
   const collectionWrite = path === 'locations' && method === 'POST';
-  return staticAllowed[method]?.includes(path) || configPath.test(path) || collectionWrite
+  return staticAllowed[method]?.includes(path) || configPath.test(path) || kioskAllowed[method]?.test(path) || rulebookPreview || collectionWrite
     ? `/admin/${path}` : null;
 }
 async function proxy(request, { params }) {

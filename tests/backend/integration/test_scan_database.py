@@ -62,6 +62,7 @@ class ScanDatabasePersistenceTest(unittest.TestCase):
             app, "PHASE4_STORAGE", self.storage
         ):
             app._safe_inference_record(
+                mapping_runtime=app.MappingRuntime(self.config),
                 request_id=request_id,
                 timestamp="2026-11-19T01:02:03.000Z",
                 request_started_at=time.perf_counter(),
@@ -423,6 +424,7 @@ class ScanDatabasePersistenceTest(unittest.TestCase):
         ):
             with self.assertLogs(app.LOGGER, level="WARNING") as captured:
                 response = app._no_waste_response(
+                    mapping_runtime=app.MappingRuntime(self.config),
                     request_id="scan-response-stable",
                     stored_image=None,
                     timestamp="2026-11-19T01:02:03.000Z",

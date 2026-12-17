@@ -172,7 +172,7 @@ function waitForVideoFrame(video, timeoutMs = 1_500) {
   });
 }
 
-export default function Page() {
+export default function Page({classifyEndpoint = '/api/classify', locationName = ''}) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const capturedImageRef = useRef('');
@@ -1121,6 +1121,7 @@ export default function Page() {
       });
       try {
         ({ response: res, payload: parsed } = await requestPrediction({
+          endpoint: classifyEndpoint,
           imageBlob,
           controller: activeScan.controller,
           cycleId: activeScan.id,
@@ -1542,6 +1543,7 @@ export default function Page() {
 
   return (
     <>
+      {locationName && <div aria-label="สถานที่ Kiosk" style={{position:'fixed',top:8,left:12,zIndex:50}}>{locationName}</div>}
       {/* Live Webcam Background for IDLE (also prevents browser from pausing the video) */}
       <video ref={idleVideoRef} autoPlay playsInline muted 
         style={{ 

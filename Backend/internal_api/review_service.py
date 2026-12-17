@@ -266,6 +266,8 @@ class ReviewService:
             "bin_number": inference.get("bin_number"),
             "bin_name": inference.get("bin_name"),
             "mapping_version": inference.get("mapping_version"),
+            "kiosk_configuration_version_id": inference.get("kiosk_configuration_version_id"),
+            "configuration_provenance": inference.get("configuration_provenance"),
             "classification_status": inference.get("classification_status"),
             "mapping_fallback": inference.get("mapping_fallback"),
             "status": inference.get("status"),
